@@ -83,16 +83,12 @@ def parse_results(record: Record) -> Results:
     corners under the same heading, and those rows are the note's, not the
     record's measurements.
 
-    A table's header row says what each cell of the rows under it is, the
-    verdict included: ``pass/fail`` names the verdict column wherever the
-    header puts it, and every other label names a measurement. The harness
-    writes ``pass/fail`` last; a hand-written table may put it beside the
-    corner-id, and taking the verdict from a fixed last place instead would
-    read a measurement as the verdict and every reading after it under its
-    neighbour's name. A header without ``pass/fail`` leaves the verdict to
-    the cell after the last one it names. A label names one column: a header
-    repeating one is refused with a ``RecordError``, because keeping either
-    column would let the order they were written in decide which is compared.
+    After the leading ``corner-id``, ``pass/fail`` names the verdict column
+    wherever it appears and the remaining labels name measurements. If the
+    header omits ``pass/fail``, the cell after the last measurement holds
+    the verdict. Repeating any label in a header raises ``RecordError``.
+    A row missing a measurement cell is skipped. An empty cell counts as
+    a measurement with value NaN, so the corner and verdict are retained.
 
     A corner-id names one point, and its row states that point's readings
     and its verdict together. A second row for an id already read is refused
@@ -120,7 +116,8 @@ def parse_results(record: Record) -> Results:
             continue
         # Only the first cell decides whether a row is wanted; the rest of a
         # row from any other table is never split.
-        first, pipe, rest = stripped.strip("|").partition("|")
+        # Remove only the table borders. Adjacent pipes delimit empty cells.
+        first, pipe, rest = stripped.removeprefix("|").removesuffix("|").partition("|")
         first = first.strip()
         is_header = first == "corner-id"
         if not is_header and (verdict_at is None or set(first) <= {"-", ":"}):
@@ -130,7 +127,7 @@ def parse_results(record: Record) -> Results:
             columns = {}
             for index, cell in enumerate(row):
                 label = cell.strip()
-                if label in columns:
+                if label == first or label in columns:
                     raise RecordError(
                         f"{record.path}: column {label!r} is named more than once"
                         " in a per-corner result table header"

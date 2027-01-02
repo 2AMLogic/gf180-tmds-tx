@@ -281,6 +281,35 @@ class ParseTests(unittest.TestCase):
                 record = _table_with_verdict_at(at, names, points)
                 self.assertEqual(cmp_mod.parse_results(record), expected)
 
+    def test_empty_last_measurement_keeps_the_corner_when_the_verdict_moves(self):
+        """The last two pipes in a row can enclose an empty measurement."""
+        baseline = _result_record(
+            "|corner-id|swing|vcm|pass/fail|",
+            "|---|---|---|---|",
+            "|tt|0.5|3.05|PASS|",
+            "|ss|0.41||PASS|",
+            "||0.52|3.06|PASS|",  # no corner-id
+        )
+        moved = _result_record(
+            "|corner-id|pass/fail|swing|vcm|",
+            "|---|---|---|---|",
+            "|tt|PASS|0.5|3.05|",
+            "|ss|FAIL|0.38||",
+            "|ff|PASS|0.52|",  # genuinely short
+        )
+        candidate = cmp_mod.parse_results(moved)
+        _, values, _ = candidate
+        self.assertEqual(set(values), {"tt", "ss"})
+        self.assertTrue(math.isnan(values["ss"]["vcm"]))
+        rows, unmatched, verdicts = cmp_mod.compare(cmp_mod.parse_results(baseline), candidate)
+        self.assertEqual(unmatched, [])
+        self.assertEqual(verdicts, ["ss: PASS -> FAIL"])
+        self.assertEqual(
+            [(row["measurement"], row["pairs"], row["shared"]) for row in rows],
+            [("swing", 2, 2), ("vcm", 1, 2)],
+        )
+        self.assertAlmostEqual(_row(rows, "swing")["abs"]["delta"], -0.03)
+
     def test_row_missing_a_cell_is_skipped_wherever_the_verdict_column_is(self):
         """Only a verdict the header puts last can be left off a row. With
         ``pass/fail`` anywhere else, a row one cell short has lost a cell the
@@ -333,6 +362,16 @@ class ParseTests(unittest.TestCase):
         another run could replace a FAIL with a PASS, or a failing reading
         with a passing one, by where it was put; now neither order is read."""
         tables = {
+            "copied corner first": (
+                "corner-id",
+                "| corner-id | corner-id | swing | pass/fail |",
+                "| `tt_27c_3.30v` | `ss_125c_2.97v` | 0.38 | FAIL |",
+            ),
+            "copied corner second": (
+                "corner-id",
+                "| corner-id | corner-id | swing | pass/fail |",
+                "| `ss_125c_2.97v` | `tt_27c_3.30v` | 0.38 | FAIL |",
+            ),
             "passing verdict first": (
                 "pass/fail",
                 "| corner-id | swing | pass/fail | pass/fail |",
