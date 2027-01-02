@@ -1886,37 +1886,26 @@ class DirectIncludeTests(unittest.TestCase):
 
 @contextlib.contextmanager
 def _served_reads(served=None):
-    """Serve each path in ``served`` in place of its file, to
-    ``Path.read_text`` and ``Path.read_bytes`` alike: a string as written,
-    any other data as its JSON. Every other path is read from disk. Yields
-    every path read by either method, in order: a file adds one entry each
-    time it is read, as text or as bytes (issue #2213). A fixture that
-    watched text reads alone missed a report or request read as bytes, and
-    one that counted binary reads still handed them the archived file, not
-    the doctored one."""
+    """Serve each path in ``served`` as the given string or the JSON of its
+    data. Every other path is read from disk. Record each ``Path.open`` for
+    reading once, covering text, bytes and streamed digests (issues #2213
+    and #2248)."""
     texts = {
         path: data if isinstance(data, str) else json.dumps(data)
         for path, data in (served or {}).items()
     }
-    real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
+    real_open = Path.open
     reads = []
 
-    def read_text(path, *args, **kwargs):
-        reads.append(path)
-        if path in texts:
-            return texts[path]
-        return real_read_text(path, *args, **kwargs)
+    def serve(path, mode="r", *args, **kwargs):
+        if mode in ("r", "rt", "rb"):
+            reads.append(path)
+            if path in texts:
+                text = texts[path]
+                return io.BytesIO(text.encode()) if mode == "rb" else io.StringIO(text)
+        return real_open(path, mode, *args, **kwargs)
 
-    def read_bytes(path):
-        reads.append(path)
-        if path in texts:
-            return texts[path].encode()
-        return real_read_bytes(path)
-
-    with (
-        mock.patch.object(Path, "read_text", read_text),
-        mock.patch.object(Path, "read_bytes", read_bytes),
-    ):
+    with mock.patch.object(Path, "open", serve):
         yield reads
 
 
@@ -1944,7 +1933,9 @@ class ServedReadsTests(unittest.TestCase):
         repeated = '{"status": "pass", "status": "fail"}'
         with _served_reads({path: repeated}) as reads:
             self.assertEqual((path.read_text(), path.read_bytes()), (repeated, repeated.encode()))
-        self.assertEqual(reads, [path, path])
+            with path.open("rb") as stream:
+                self.assertEqual(stream.read(5) + stream.read(), repeated.encode())
+        self.assertEqual(reads, [path, path, path])
 
 
 class VerifyIncludeClosureTests(unittest.TestCase):

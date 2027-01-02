@@ -204,16 +204,16 @@ def counted_sources_reads():
 
 @contextlib.contextmanager
 def counted_byte_reads(path: Path):
-    """Count the ``read_bytes`` calls made on ``path`` inside the block."""
+    """Count binary opens of ``path``, once per read even when streamed in chunks."""
     seen = []
-    read_bytes = Path.read_bytes
+    path_open = Path.open
 
-    def spy(self, *args, **kwargs):
-        if self == path:
+    def spy(self, mode="r", *args, **kwargs):
+        if self == path and mode == "rb":
             seen.append(self)
-        return read_bytes(self, *args, **kwargs)
+        return path_open(self, mode, *args, **kwargs)
 
-    with mock.patch.object(Path, "read_bytes", spy):
+    with mock.patch.object(Path, "open", spy):
         yield seen
 
 

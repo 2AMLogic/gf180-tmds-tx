@@ -1568,6 +1568,28 @@ class TestbenchNetlistTextTests(unittest.TestCase):
         self.assertEqual(problems, ["  line 1: .TeMp 27", "  line 6: .End"])
 
 
+class LiveDigestTests(unittest.TestCase):
+    def test_digest_only_reads_stream_raw_bytes(self):
+        tb, dut = dut_testbench(self)
+        data = b"\xff" * ((1 << 20) - 1) + b"\r\n"
+        dut.write_bytes(data)
+        tb.netlist.write_bytes(b"")
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
+            self.assertEqual(tb.dut_sha256, hashlib.sha256(data).hexdigest())
+            self.assertEqual(tb.netlist_sha256, hashlib.sha256(b"").hexdigest())
+            self.assertEqual(tb.manifest_sha256, tb.manifest_digest)
+            self.assertEqual(
+                [i.sha256 for i in tb.direct_includes()], [tb.dut_sha256, tb.netlist_sha256]
+            )
+
+    def test_only_an_undeclared_dut_has_an_empty_digest(self):
+        tb, dut = dut_testbench(self)
+        self.assertEqual(replace(tb, dut=None).dut_sha256, "")
+        dut.unlink()
+        with self.assertRaises(FileNotFoundError):
+            _ = tb.dut_sha256
+
+
 class TestbenchManifestDigestTests(unittest.TestCase):
     """Issue #704: ``load`` parses the manifest and derives its digest from
     the same bytes, keeping the digest on the ``Testbench`` for

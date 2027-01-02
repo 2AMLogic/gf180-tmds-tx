@@ -61,6 +61,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from . import REPO_ROOT
+from .artifact_manifest import sha256_of
 from .corners import CORNERS, MAX_BASENAME_BYTES, Corner, PvtPoint
 from .evidence_lint import _git
 from .pdk import GF180_NGSPICE_INIT, Pdk
@@ -96,7 +97,6 @@ from .testbench import (
     PDK_ROLE,
     DirectInclude,
     Testbench,
-    _file_sha256,
     digest_and_netlist,
     is_finite_number,
 )
@@ -1509,9 +1509,7 @@ def _prepare_includes(tb: Testbench, pdk: Pdk, dut: PreparedDut) -> tuple[Direct
     if text != tb.netlist_text:
         raise BatchError(changed)
     design = pdk.design_include
-    leading = (
-        (DirectInclude(PDK_ROLE, design, _file_sha256(design)),) if design.is_file() else ()
-    )
+    leading = (DirectInclude(PDK_ROLE, design, sha256_of(design)),) if design.is_file() else ()
     return leading + tuple(
         replace(
             include,
