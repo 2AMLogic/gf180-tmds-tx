@@ -56,12 +56,15 @@ import shlex
 import subprocess
 from collections import defaultdict
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from types import MappingProxyType
 
+from . import REPO_ROOT
 from .corners import CORNERS, MAX_BASENAME_BYTES, Corner, PvtPoint
+from .evidence_lint import _git
 from .pdk import GF180_NGSPICE_INIT, Pdk
+from .provenance import RepeatedKeyError, decode_json
 from .request_inputs import (
     BatchError,
     _parse_analysis,
@@ -88,7 +91,15 @@ from .runner import (
     _prepare_options,
     _rate_note,
 )
-from .testbench import Testbench, is_finite_number
+from .testbench import (
+    DUT_ROLE,
+    PDK_ROLE,
+    DirectInclude,
+    Testbench,
+    _file_sha256,
+    digest_and_netlist,
+    is_finite_number,
+)
 
 KLT = os.environ.get("KLT_BIN", "klt")
 #: Seconds `klt sim` waits for fleet capacity per submit (host rule: every
@@ -463,8 +474,9 @@ def _stderr_error(stderr: str) -> tuple[str, str] | None:
 
 
 def _no_json_message(proc: subprocess.CompletedProcess, error: tuple[str, str] | None) -> str:
-    """The diagnosis for a ``klt sim`` run that printed no JSON report: the
-    exit status and the reason klt gave on stderr -- a JSON error envelope's
+    """The diagnosis for a ``klt sim`` run without a usable JSON report: the
+    exit status and the repeated key on stdout, if any. Otherwise use the
+    reason klt gave on stderr -- a JSON error envelope's
     ``error.message`` (where a ``batch backend failed: ...`` fault lands),
     prefixed ``[error.code]`` when klt classified the fault (issue #807),
     else the last stderr line, else ``no output`` when klt said nothing."""
@@ -956,7 +968,7 @@ def _unrun_summary(unrun: list[_UnrunCorner]) -> str:
 
 @dataclass(frozen=True)
 class _SweptSubmission:
-    """Final report or stderr diagnostic and the retry state for one swept request."""
+    """Final report or diagnostic and the retry state for one swept request."""
 
     report: dict | None
     unrun: list[_UnrunCorner]
@@ -983,6 +995,9 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
     #942; the resume stays set on any later resubmit, so the shards already
     finished are harvested, not rerun. ``unrun`` pairs each corner that never
     ran in the final report with its matched codes, or is empty without a report.
+    A decoded report is held only while something reads it: the one a resume
+    replaces is released before the resume is submitted, so it is not kept
+    through a submit's capacity wait (issue #2201).
     """
     resubmits = 0
     resume = False
@@ -992,11 +1007,18 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
         proc, _transcript = _exec_klt(request_path, out_dir, klt=klt, resume=resume)
         attempts.append((separator, proc))
         separator = ""
+        error = None
         try:
-            report = json.loads(proc.stdout)
+            report = decode_json(proc.stdout)
+        except RepeatedKeyError as exc:
+            # Even the decision to resume depends on the report. Keep the
+            # raw reply in the no-report log before raising the diagnostic.
+            report = None
+            error = ("", f"stdout: {exc}")
         except ValueError:
             report = None
-        error = None if isinstance(report, dict) else _stderr_error(proc.stderr)
+        if not isinstance(report, dict) and error is None:
+            error = _stderr_error(proc.stderr)
         code = error[0] if error and not proc.stdout.strip() else ""
         refusal = code if code in CAPACITY_REFUSAL_CODES else ""
         if isinstance(report, dict):
@@ -1005,6 +1027,8 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
                 break
             resume = True
             separator = f"=== resume after {len(unrun)} corner(s) that never ran ===\n"
+            # Released before a submit that may wait for capacity (issue #2201).
+            del report, unrun
         elif refusal and resubmits < CAPACITY_RESUBMITS:
             resubmits += 1
             separator = (
@@ -1024,6 +1048,124 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
         refusal=refusal,
         resubmits=resubmits,
     )
+
+
+#: The ``scope`` of an ``environment.netlist_closure`` entry (klayout-tools
+#: ``docs/cli/sim.md``): a file of the checkout is placed by its path from
+#: the root. Any other file, and by default one Git ignores, carries no path
+#: and is known by its digest.
+CLOSURE_REPO = "repo"
+CLOSURE_EXTERNAL = "external"
+
+
+def include_problems(
+    record_id: str,
+    report: dict,
+    includes: Iterable[DirectInclude],
+    *,
+    require_named_positions: bool = False,
+) -> list[str]:
+    """Where ``report`` fails to show that its run read the bench's own
+    inputs. Name ``record_id`` and the affected input or malformed entry.
+
+    ``Testbench.direct_includes`` captures the expected files and digests
+    before a batch leg or when verifying a saved envelope. The body names
+    these files by path, so a temporary edit can leave its digest unchanged.
+    ``klt sim`` records the digests of the files it captured for the run in
+    ``environment.netlist_closure``, one ``{path, scope, sha256}`` entry per
+    file (issues #2100, #2163).
+
+    Each input must therefore be recorded as the bytes the bench holds:
+
+    - a file of the checkout by exactly one entry naming its path, with
+      scope ``repo`` and the bench file's digest. A second entry for the
+      path is a problem whatever it says, since two entries cannot both
+      describe the one file the run opened;
+    - a file outside the checkout, which a report gives no path, by an
+      ``external`` entry carrying its digest at the position of that include;
+    - a Git-ignored file of the checkout (``DirectInclude.ignored``, set only
+      by a batch leg) by either form, since klt releases differ: the first
+      rule applies if any entry names its path, otherwise the second.
+
+    klt lists the body, then its direct includes in order, then their
+    dependencies. A leading ``PDK_ROLE`` takes a position only if klt lists
+    its digest there. An include left to the worker comes last, unhashed.
+    An unnamed input is identified by position. A batch reply also needs
+    each named input at its direct position (``require_named_positions``),
+    since a wrapper can include the expected file and change the circuit.
+    Envelope verification accepts named entries in any order.
+
+    Nothing is opened here. A path in the report is compared, never read.
+    """
+    environment = report.get("environment")
+    closure = environment.get("netlist_closure") if isinstance(environment, dict) else None
+    entries = closure if isinstance(closure, list) else None
+    # Keep every position, including duplicates. Dropping a malformed entry
+    # could promote a nested file to a direct input.
+    positions: dict[str, list[int]] = defaultdict(list)
+    for index, entry in enumerate(entries or ()):
+        if not isinstance(entry, dict):
+            return [f"{record_id}: environment.netlist_closure[{index}] must be an object"]
+        path = entry.get("path")
+        if isinstance(path, str):
+            positions[path].append(index)
+
+    problems = []
+    inputs = list(includes)
+    first = 1  # entry 0 is the body
+    if inputs and inputs[0].role == PDK_ROLE:
+        pdk = inputs.pop(0)
+        if entries and len(entries) > 1 and entries[1].get("sha256") == pdk.sha256:
+            first += 1
+    for position, include in enumerate(inputs, first):
+        path = include.repo_path
+        subject = f"{record_id}: {include.role} {path or include.path}"
+        if entries is None:
+            problems.append(
+                f"{subject}: the report has no environment.netlist_closure list,"
+                f" so nothing shows its run read sha256 {include.sha256}"
+            )
+            continue
+
+        if path is None or (include.ignored and path not in positions):
+            direct = entries[position] if position < len(entries) else {}
+            if (
+                direct.get("path", "") is not None  # must be present and null
+                or direct.get("scope") != CLOSURE_EXTERNAL
+                or direct.get("sha256") != include.sha256
+            ):
+                kind = "file outside the checkout" if path is None else "Git-ignored file"
+                problems.append(
+                    f"{subject}: environment.netlist_closure[{position}] is not an"
+                    f" {CLOSURE_EXTERNAL!r} entry with sha256 {include.sha256},"
+                    f" the digest of this {kind}"
+                )
+        else:
+            named = positions[path]
+            if len(named) != 1:
+                problems.append(
+                    f"{subject}: {len(named)} environment.netlist_closure entries name"
+                    " this path, expected exactly 1"
+                )
+                continue
+            index = named[0]
+            if require_named_positions and index != position:
+                problems.append(
+                    f"{subject}: expected a direct include at environment.netlist_closure[{position}],"
+                    f" found this path at [{index}]"
+                )
+            scope, found = entries[index].get("scope"), entries[index].get("sha256")
+            if scope != CLOSURE_REPO:
+                problems.append(
+                    f"{subject}: environment.netlist_closure records scope {scope!r},"
+                    f" not {CLOSURE_REPO!r}"
+                )
+            if found != include.sha256:
+                problems.append(
+                    f"{subject}: environment.netlist_closure records sha256 {found!r},"
+                    f" but the bench's file is sha256 {include.sha256}"
+                )
+    return problems
 
 
 def checked_corners(
@@ -1114,7 +1256,13 @@ def _agreed(values: Iterable[bool | None]) -> bool | None:
     return known.pop() if len(known) == 1 else None
 
 
-def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[PointResult]:
+def swept_results(
+    report: dict,
+    tb: Testbench,
+    *,
+    includes: tuple[DirectInclude, ...] = (),
+    stem: str = SWEPT_STEM,
+) -> list[PointResult]:
     """``report``'s corner entries as harness results, in report order.
 
     One result per entry: ``results[i]`` is read from
@@ -1150,10 +1298,25 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
     staging state, so a job is the same job to both, and a ``fleet[]``
     receipt for a job the report does not name counts for nothing.
 
-    ``dut_sha256`` is the digest of the DUT the submitted body cites; every
-    result carries it, whatever its status. A report cannot say which bytes
-    its body cited, so a caller without that digest leaves it empty.
+    A leg supplies its direct ``includes`` for every request. Check the
+    reported files before constructing any point. Older replies with neither
+    closure field remain readable, though they cannot prove which bytes ran.
+    Every result carries the prepared DUT digest regardless of status.
+    Standalone reads without ``includes`` open no files and leave it empty.
     """
+    environment = report.get("environment") or {}
+    if not isinstance(environment, dict):
+        raise BatchError(f"{stem}: expected a report environment object")
+    if "netlist_closure_error" in environment:
+        raise BatchError(
+            f"{stem}: environment.netlist_closure_error: {environment['netlist_closure_error']!r}"
+        )
+    if includes and "netlist_closure" in environment:
+        problems = include_problems(stem, report, includes, require_named_positions=True)
+        if problems:
+            raise BatchError("; ".join(problems))
+    dut_sha256 = next((item.sha256 for item in includes if item.role == DUT_ROLE), "")
+
     job_ids = job_ids_from_report(report)
     all_jobs = ", ".join(job_ids)  # for a corner no path attributes
     # Every job the receipt names, unknown until its own receipt says more.
@@ -1314,6 +1477,50 @@ def _assemble_swept(
     return [by_id[p.corner_id] for p in points]
 
 
+def _git_ignored(path: Path) -> bool:
+    """Whether Git ignores ``path``, a resolved file of the checkout, by the
+    rule ``klt sim`` applies: a tracked file never is, and neither is one Git
+    cannot answer for."""
+    result = _git(REPO_ROOT, "check-ignore", "-q", "--", str(path))
+    return result is not None and result.returncode == 0
+
+
+def _prepare_includes(tb: Testbench, pdk: Pdk, dut: PreparedDut) -> tuple[DirectInclude, ...]:
+    """The direct includes every reply of a leg is held to, in body order,
+    each checkout file of the bench marked when Git ignores it. The PDK's
+    design include leads when this host has the file; without it klt can
+    only leave that include to the worker.
+
+    The fragment is read once. That read must still hold the text ``load``
+    validated, read by the same rule. Otherwise an edit made before it and
+    undone during the run would pass both later checks: the reply agrees with
+    this digest, and publication compares the restored file with the loaded text
+    (``report.capture_unchanged_inputs``).
+    """
+    changed = (
+        f"the testbench netlist {tb.netlist} changed after it was loaded: its text "
+        "is no longer the text the harness validated; nothing submitted -- re-run "
+        "against a stable testbench"
+    )
+    try:
+        netlist_sha256, text = digest_and_netlist(tb.netlist)
+    except ValueError as exc:  # undecodable, or a carriage return ngspice drops
+        raise BatchError(f"{changed}\n{exc}") from exc
+    if text != tb.netlist_text:
+        raise BatchError(changed)
+    design = pdk.design_include
+    leading = (
+        (DirectInclude(PDK_ROLE, design, _file_sha256(design)),) if design.is_file() else ()
+    )
+    return leading + tuple(
+        replace(
+            include,
+            ignored=include.repo_path is not None and _git_ignored(include.path),
+        )
+        for include in tb.direct_includes(dut_sha256=dut.sha256, netlist_sha256=netlist_sha256)
+    )
+
+
 def run_swept(
     tb: Testbench,
     pdk: Pdk,
@@ -1335,12 +1542,16 @@ def run_swept(
     measurements rendering once; the grid's options, DUT preparation and PDK
     version are read once, before any body is composed (issues #675, #710),
     unless the caller passes the ``pdk_version`` it captured for the run;
+    the fragment is read once too, and one that no longer holds the text
+    ``load`` validated stops the leg there (:func:`_prepare_includes`);
     and the points are grouped by their analysis (:func:`_analysis_groups`):
     each group's axes are validated once (:func:`swept_axes`), its body is
     composed once and its request submitted once
     (:func:`_submit_swept`), ``jobs`` bounding the shard jobs klt keeps in
     flight. Each corner of a completed request becomes a result under the
-    record path's rules (:func:`swept_results`) and gets its log written.
+    record path's rules (:func:`swept_results`) and gets its log written; its
+    report is released then, before the next request is submitted (issue
+    #2201).
     Once all requests have returned, :func:`assemble` checks each report
     against its own request. Only then does ``on_result`` fire per point
     in the original grid order.
@@ -1361,7 +1572,13 @@ def run_swept(
     log_dir.mkdir(parents=True, exist_ok=True)
     prepared = _preflight(tb, points)
     options = _prepare_options(tb)
+    # Pin the paths before hashing. The body must include the very targets
+    # Git and the reply checker use, even if a symlink moves mid-leg.
+    tb = replace(
+        tb, dut=tb.dut.resolve() if tb.dut is not None else None, netlist=tb.netlist.resolve()
+    )
     dut = _prepare_dut(tb)
+    includes = _prepare_includes(tb, pdk, dut)
     if pdk_version is None:
         pdk_version = pdk.version
     completed: list[_CompletedRequest] = []
@@ -1385,10 +1602,12 @@ def run_swept(
         if report is not None:
             unrun = submission.unrun
             if not unrun:
-                group_results = swept_results(report, tb, dut_sha256=dut.sha256)
+                group_results = swept_results(report, tb, includes=includes, stem=stem)
                 names = _reply_log_names((r.point for r in group_results), stem)
                 _write_swept_logs(names, submission.attempts, report, log_dir)
                 completed.append((group, group_results))
+                # Released before the next request's submit (issue #2201).
+                del submission, report
                 continue
             # An incomplete request can never yield results. A bad echo must
             # not prevent logging the other corners or reporting the lost shard.

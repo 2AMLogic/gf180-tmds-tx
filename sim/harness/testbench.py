@@ -265,17 +265,22 @@ class SpiceInputs:
 #: as the envelope body's provenance lines and ``verify``'s problems name it.
 DUT_ROLE = "DUT"
 FRAGMENT_ROLE = "testbench"
+#: The PDK's design include, which a batch body names before the bench's own
+#: files. It only places them in a report's closure and is never required.
+PDK_ROLE = "PDK"
 
 
 @dataclass(frozen=True)
 class DirectInclude:
-    """One file a netlist generated for a bench ``.include``s directly, as
-    one read found it: what the file is to the bench (``role``), where it
-    is, and the SHA-256 of its bytes."""
+    """A direct ``.include`` with its path resolved at capture. Looking it
+    up again could redirect a reply check to a nested dependency after a
+    symlink change. A batch leg also sets ``ignored`` for a file Git ignores,
+    which a ``klt sim`` report may leave unnamed (``batch.include_problems``)."""
 
     role: str
     path: Path
     sha256: str
+    ignored: bool = False
 
     @property
     def repo_path(self) -> str | None:
@@ -283,7 +288,7 @@ class DirectInclude:
         ``klt sim`` report names a file of the checkout -- or ``None`` for a
         file outside it, which a report can identify by digest alone."""
         try:
-            return self.path.resolve().relative_to(REPO_ROOT).as_posix()
+            return self.path.relative_to(REPO_ROOT).as_posix()
         except ValueError:
             return None
 
@@ -388,24 +393,27 @@ class Testbench:
     def dut_sha256(self) -> str:
         return "" if self.dut is None else _file_sha256(self.dut)
 
-    def direct_includes(self) -> tuple[DirectInclude, ...]:
-        """The files a netlist generated for this bench ``.include``s
-        directly, in include order: the DUT, when there is one, then the
-        fragment. Each comes with the digest of one read of its bytes, made
-        by this call.
+    def direct_includes(
+        self, *, dut_sha256: str | None = None, netlist_sha256: str | None = None
+    ) -> tuple[DirectInclude, ...]:
+        """The DUT, when present, and the fragment in include order.
 
-        The one definition of those files (issue #2100). The envelope writer
-        renders its body's provenance lines and ``.include``s from these
-        pairs (``klt_envelope.compose_body``), and ``sim/run_envelope.py
-        verify`` holds the include closure each ``klt sim`` report recorded
-        to them (``klt_envelope.include_problems``). The files whose digests
-        a body cites are therefore the files a report must show its run
-        read, and a file added to one side cannot be left out of the other.
+        Resolve and hash each file once. A batch leg supplies its already
+        resolved paths and digests from the reads it made for the DUT
+        provenance line and the check against the validated fragment.
+        The envelope writer renders these pairs and both report readers
+        check them with ``batch.include_problems`` (issues #2100, #2163).
         """
+        def capture(role: str, path: Path, digest: str | None) -> DirectInclude:
+            if digest is None:
+                path = path.resolve()
+                digest = _file_sha256(path)
+            return DirectInclude(role, path, digest)
+
         includes = []
         if self.dut is not None:
-            includes.append(DirectInclude(DUT_ROLE, self.dut, self.dut_sha256))
-        includes.append(DirectInclude(FRAGMENT_ROLE, self.netlist, self.netlist_sha256))
+            includes.append(capture(DUT_ROLE, self.dut, dut_sha256))
+        includes.append(capture(FRAGMENT_ROLE, self.netlist, netlist_sha256))
         return tuple(includes)
 
     @property
@@ -1178,10 +1186,12 @@ def normalize_newlines(text: str, source: str | Path) -> str:
     return text
 
 
-def _read_netlist(path: Path) -> str:
-    """Read ``path`` once, as the lines ngspice will see."""
-    with io.TextIOWrapper(io.BytesIO(path.read_bytes()), newline="") as stream:
-        return normalize_newlines(stream.read(), path)
+def digest_and_netlist(path: Path) -> tuple[str, str]:
+    """``(sha256, text)`` of ``path``, both from one read: the digest of its
+    bytes and the lines ngspice will see."""
+    data = path.read_bytes()
+    with io.TextIOWrapper(io.BytesIO(data), newline="") as stream:
+        return hashlib.sha256(data).hexdigest(), normalize_newlines(stream.read(), path)
 
 
 def directive_token(line: str) -> str | None:
@@ -1218,7 +1228,7 @@ def read_checked_netlist(path: Path, *, dut: bool) -> str:
     Only a DUT may include subordinate netlists. Both kinds must use LF or
     CRLF so the scan sees the same cards as ngspice.
     """
-    text = _read_netlist(path)
+    _, text = digest_and_netlist(path)
     if dut:
         forbidden = FORBIDDEN_DUT_DIRECTIVES
         rule = "a DUT netlist must hold subcircuit definitions only, no"

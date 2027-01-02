@@ -248,7 +248,7 @@ def _validate_resistor(nets: list[str], param_tokens: list[str], stripped: str) 
     body = nets[2]
     if body.upper() != BODY_NET.upper():
         raise _body_error("resistor", stripped, body)
-    params = parse_params(param_tokens, stripped)
+    params = parse_params(param_tokens, stripped, positive_keys=RESISTOR_PARAMS)
     missing = [key for key in RESISTOR_PARAMS if key not in params]
     if missing:
         raise TranslationError(
@@ -264,12 +264,6 @@ def _validate_resistor(nets: list[str], param_tokens: list[str], stripped: str) 
             f"resistor card {stripped!r} states parameter(s) {extra} this script "
             f"does not know; it only passes {list(RESISTOR_PARAMS)}"
         )
-    for key in RESISTOR_PARAMS:
-        if params[key].value <= 0.0:
-            raise TranslationError(
-                f"resistor card {stripped!r} states non-positive "
-                f"{key.upper()}={params[key].text}"
-            )
 
 
 def translate(text: str, source_label: str, source_sha256: str) -> str:

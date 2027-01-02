@@ -32,9 +32,13 @@ verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
 binding corner. The report's ``environment.netlist_closure`` must record
 the current digests of the DUT and fragment the bench selects
-(``harness.klt_envelope.include_problems``, issue #2100). The saved request's
+(``harness.batch.include_problems``, issue #2100). The saved request's
 ``measurements`` must match the bench's current formulas, limits and row
 tags in order (``harness.klt_envelope.measurements_mismatch``, issue #2065).
+The report must then summarise each graded check once, under that check's
+limits and row tag, and give no other summary limits or a tag
+(``harness.klt_envelope.summaries_mismatch``, issue #2194): the printed rows
+and ``klt signoff``'s row coverage are both read from the summaries' tags.
 An envelope that fails ``verify`` is not cited. Without an
 ``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
@@ -64,6 +68,7 @@ from harness.batch import (  # noqa: E402
     engine_version_from_report,
     fleet_receipts,
     format_engine_version,
+    include_problems,
     printed_record_command,
     printed_sim_command,
     worker_pdk,
@@ -232,39 +237,44 @@ def _saved_analysis(tb, rate: float | None, request: dict, record_id: str) -> tu
 
 
 def _print_rows(report: dict, tb, definitions: list[dict]) -> None:
-    """Per measurement the envelope grades: limits, worst case and its
-    binding corner, and the DR-0013 row it grades, in ``checks`` order.
-    ``definitions`` is the bench's measurement list, and the entries with
-    ``limits`` are the graded ones. A report saved before the bench gained a
-    measurement has no summary for it, so it gets no row."""
+    """Per summary of a measurement the envelope grades: limits, worst case
+    and its binding corner, under the DR-0013 row the report tags it with.
+    Rows are in number order with the untagged summaries last, and within a
+    row in ``checks`` order. ``definitions`` is the bench's measurement
+    list, and the entries with ``limits`` are the graded ones. Every summary
+    of a graded name is printed, a repeated one included: nothing is looked
+    up by name, and ``harness.klt_envelope.summaries_mismatch`` decides
+    whether the names and tags shown are the bench's (issue #2194). A report
+    saved before the bench gained a measurement has no summary for it, so it
+    gets no row."""
     graded = {d["name"] for d in definitions if "limits" in d}
-    rollup = {m["name"]: m for m in report.get("measurements") or [] if m["name"] in graded}
-    rows: dict[str, list[dict]] = {}
-    for name in tb.checks:
-        if name not in rollup:
-            continue
-        m = rollup[name]
-        rows.setdefault(str(m.get("spec_row") or "-"), []).append(m)
+    order = {name: index for index, name in enumerate(tb.checks)}
+    rows = [
+        (str(m.get("spec_row") or "-"), m)
+        for m in report.get("measurements") or []
+        if m["name"] in graded
+    ]
+    rows.sort(key=lambda r: (r[0] == "-", int(r[0]) if r[0] != "-" else 0, order[r[1]["name"]]))
     print(f"{'row':>4}  {'measurement':16} {'limits':22} {'worst':>12}  {'margin':>10}  binding corner")
-    for row in sorted(rows, key=lambda r: (r == "-", int(r) if r != "-" else 0)):
-        for m in rows[row]:
-            worst = m.get("worst_case") or {}
-            margin = worst.get("margin")
-            margin_text = "-" if margin is None else f"{margin:.4g}"
-            print(
-                f"{row:>4}  {m.get('name'):16} {json.dumps(m.get('limits')):22}"
-                f" {worst.get('value')!s:>12}  {margin_text:>10}"
-                f"  {worst.get('corner_id')}"
-            )
+    for row, m in rows:
+        worst = m.get("worst_case") or {}
+        margin = worst.get("margin")
+        margin_text = "-" if margin is None else f"{margin:.4g}"
+        print(
+            f"{row:>4}  {m.get('name'):16} {json.dumps(m.get('limits')):22}"
+            f" {worst.get('value')!s:>12}  {margin_text:>10}"
+            f"  {worst.get('corner_id')}"
+        )
 
 
 def _read_report(
     tb, path: Path, spec_rows: dict[str, str]
 ) -> tuple[float | None, dict, list[str]]:
     """Print one report's summary and graded rows. Return the rate, report
-    and any problems with the saved corners and measurements.
+    and any problems with the saved corners and measurements, or -- once the
+    saved measurements are the bench's -- with the report's summaries of them.
     All checks share the request decoded here."""
-    report = json.loads(path.read_text())
+    report, request = klt_envelope.read_saved_pair(path)
     engine = format_engine_version(engine_version_from_report(report)) or "ngspice version unreported"
     host = (report.get("environment") or {}).get("engine_host")
     if host == "worker":
@@ -281,7 +291,6 @@ def _read_report(
             job_ids.append(str(receipt["job_id"]))
         stamp = worker_pdk(receipt).get("stamp_text")
         stamps.add(stamp if isinstance(stamp, str) and stamp else "unreported")
-    request = json.loads(path.with_suffix(".request.json").read_text())
     rate = _slice_of(tb, request, path.stem)
     print(
         f"{path.relative_to(REPO_ROOT)}: status {report.get('status')},"
@@ -307,6 +316,15 @@ def _read_report(
     mismatch = klt_envelope.measurements_mismatch(request.get("measurements"), definitions)
     if mismatch:
         problems.append(f"{path.stem}: the saved request's measurements are not the bench's: {mismatch}")
+    else:
+        # The request is the bench's, so the report must summarise it: the
+        # table above shows each summary under the row the report claims.
+        mismatch = klt_envelope.summaries_mismatch(report.get("measurements"), definitions)
+        if mismatch:
+            problems.append(
+                f"{path.stem}: the report's graded summaries, in name order, are not the"
+                f" bench's: {mismatch}"
+            )
     return rate, report, problems
 
 
@@ -345,7 +363,7 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
     for path in paths:
         rate, report, issues = _read_report(tb, path, spec_rows)
         reports.append((rate, report))
-        problems.extend(klt_envelope.include_problems(path.stem, report, includes))
+        problems.extend(include_problems(path.stem, report, includes))
         request_problems.extend(issues)
     problems.extend(klt_envelope.grid_problems(reports, tb) or request_problems)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:

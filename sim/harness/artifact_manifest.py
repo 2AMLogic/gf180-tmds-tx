@@ -37,7 +37,6 @@ PRODUCER_FIELDS = (*PRODUCER_TEXT_FIELDS, "commit")
 ENTRY_FIELD_SET = frozenset((*REQUIRED, *OPTIONAL))
 PRODUCER_FIELD_SET = frozenset(PRODUCER_FIELDS)
 URI_PREFIX = "artifact:"
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: Where bytes live, as opposed to a logical key: a bucket, a broker or
 #: endpoint URL, an AWS ARN. Spelled once, here; the Spot job envelope's
 #: ``spot_campaign.PUBLIC_SAFE_RE`` is this plus its own account-id rule. A
@@ -45,9 +44,6 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: pattern means the same inside a larger one.
 STORAGE_LOCATION = r"(?i:(?:s3|https?)://|arn:aws:)"
 STORAGE_LOCATION_RE = re.compile(STORAGE_LOCATION)
-#: One JSON string token. In text that parsed as JSON a ``"`` only opens or
-#: closes a string, so this finds every key and value the file spells.
-JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 #: Bytes read per update by :func:`size_and_sha256`; a log is hashed in chunks
 #: so a large one never has to be held in memory.
@@ -87,7 +83,7 @@ def entry_problems(entry) -> list[str]:
     if extra:
         problems.append(f"unknown field(s) {', '.join(extra)}")
     sha256 = entry.get("sha256")
-    if not isinstance(sha256, str) or not SHA256_RE.match(sha256):
+    if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         problems.append("sha256 must be 64 lowercase hex digits")
     size = entry.get("size")
     if not isinstance(size, int) or isinstance(size, bool) or size < 1:
@@ -142,18 +138,23 @@ class ManifestRead(NamedTuple):
 
 
 def names_storage_location(text: str) -> bool:
-    """Whether any string in the JSON document ``text`` names a storage location.
+    """Whether any key or string value in ``text`` names a storage location.
 
-    Each string is searched as it decodes, so a location the file spells with
-    escapes (``s3:\\/\\/``, ``\\u00733://``) is still one. The strings come
-    from the text rather than a parsed value: an object that repeats a key
-    has none (:func:`read_manifest` refuses it), and a location under either
-    member is still reported. ``text`` must already have parsed as JSON.
+    ``text`` must already have parsed as JSON. Scan the original text so a
+    repeated key cannot hide a location in an earlier member.
     """
-    return any(
-        STORAGE_LOCATION_RE.search(json.loads(token))
-        for token in JSON_STRING_RE.findall(text)
-    )
+    if "\\" not in text:
+        # Without escapes every prefix is literal and none can cross a quote.
+        return STORAGE_LOCATION_RE.search(text) is not None
+
+    # Let the decoder consume the whole string, including any escaped quotes.
+    decoder = json.JSONDecoder()
+    end = 0
+    while (start := text.find('"', end)) != -1:
+        token, end = decoder.raw_decode(text, start)
+        if STORAGE_LOCATION_RE.search(token):
+            return True
+    return False
 
 
 def read_manifest(path: Path) -> ManifestRead:
