@@ -620,6 +620,12 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   and checks its measurements against the point in `results.json` before upload.
   It rejects repeated keys within any JSON object, even when the values
   agree or a key uses a JSON escape.
+  The staged experiment, output, timeout and `-j` must match the values in
+  `results.json`. The worker count (`jobs`) must be an integer equal to the
+  nonzero `-j` value, even above eight. With `-j 0` or no `-j`, it must be
+  an integer from one to eight. Older runs omit `requested_jobs`, so the
+  recorder can check `-j` only against `jobs` and marks the arguments as
+  unverified.
   The terminal receipts must confirm the declared output and agree with the
   measurement verdict. That holds for every entry the submitter's
   `group.json` lists for the job, in whatever order it lists them. A

@@ -2582,6 +2582,133 @@ class RecordTests(CampaignCase):
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
         self.assert_nothing_written()
 
+    def _finished_with(self, *flags: str, instance_cpus: int = 16) -> tuple[Path, Path]:
+        """A collected ``run EXPERIMENT *flags`` on an instance of that many
+        CPUs, whose stage names the same flags; returns the shard and the
+        ``results.json`` inside it."""
+        with patch.object(runner.os, "cpu_count", return_value=instance_cpus):
+            code, out = self.run_campaign(None, *flags)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        spec_path = self.stage / "inputs" / "spec.json"
+        spec = json.loads(spec_path.read_text())
+        spec["args"] = ["run", EXPERIMENT, *flags]
+        spec_path.write_text(json.dumps(spec))
+        shutil.rmtree(self.root / "collected", ignore_errors=True)
+        collected = self.collected()
+        return collected, collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+
+    def _assert_counts_refused_before_storage(self, collected: Path, payload: dict) -> None:
+        results_path = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        results_path.write_text(json.dumps(payload))
+        with (
+            patch.object(evidence_store, "preflight") as preflight,
+            patch.object(evidence_store, "store_run") as upload,
+        ):
+            code, out = self.record(collected)
+            preflight.assert_not_called()
+            upload.assert_not_called()
+        self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+        self.assertIn("staged arguments", out)
+        self.assertIn(
+            f"requested_jobs {payload.get('requested_jobs')!r}, jobs {payload.get('jobs')!r})",
+            out,
+        )
+        self.assert_nothing_written()
+
+    def test_record_refuses_a_worker_count_the_staged_jobs_flag_did_not_run(self):
+        """Issue #2209: once ``requested_jobs`` matched the staged ``-j``, the
+        worker count beside it was never read, so a ``-j 3`` run was recorded
+        as verified on one worker and a default run on 16. The count is
+        checked for both receipt formats, before anything is stored."""
+        ceiling = spot_campaign.MAX_JOBS
+        above = ceiling + 4
+        missing = object()
+        for flags, staged, wrong in (
+            ((), 0, (ceiling + 8, ceiling + 1, 0, -1)),
+            (("--jobs", "0"), 0, (ceiling + 8, 0)),
+            (("-j", "1"), 1, (2, 0)),
+            (("-j", "3"), 3, (1, 2, 4, ceiling)),
+            (("-j", str(above)), above, (1, ceiling, above - 1, above + 1)),
+        ):
+            collected, results_path = self._finished_with(*flags)
+            ran = json.loads(results_path.read_text())
+            self.assertEqual(ran["requested_jobs"], staged)
+            # Values that compare like a count this flag runs, but are not one.
+            near = staged or 3
+            not_a_count = (True, False, None, str(near), float(near), [near], missing)
+            for legacy in (False, True):
+                for workers in (*wrong, *not_a_count):
+                    payload = dict(ran)
+                    if legacy:
+                        del payload["requested_jobs"]
+                    if workers is missing:
+                        del payload["jobs"]
+                    else:
+                        payload["jobs"] = workers
+                    with self.subTest(
+                        flags=flags, legacy=legacy, jobs=payload.get("jobs", "absent")
+                    ):
+                        self._assert_counts_refused_before_storage(collected, payload)
+
+    def test_record_refuses_a_recorded_request_that_is_not_the_staged_count(self):
+        """``requested_jobs`` is the staged ``-j`` as an integer. A value that
+        only compares equal to it is not one, whatever the worker count."""
+        for flags, staged in (((), 0), (("-j", "1"), 1), (("-j", "3"), 3)):
+            collected, results_path = self._finished_with(*flags)
+            ran = json.loads(results_path.read_text())
+            for requested in (bool(staged), float(staged), str(staged), [staged], staged + 1):
+                with self.subTest(flags=flags, requested_jobs=requested):
+                    self._assert_counts_refused_before_storage(
+                        collected, {**ran, "requested_jobs": requested}
+                    )
+
+    def _assert_records_workers(
+        self, flags: tuple, workers: int, legacy: bool = False, instance_cpus: int = 16
+    ) -> None:
+        """The honest run of ``flags`` records, and says how many workers ran.
+        The recorder takes the count from the receipt: it does not size a
+        default from its own host, whose CPUs are not the instance's."""
+        collected, results_path = self._finished_with(*flags, instance_cpus=instance_cpus)
+        payload = json.loads(results_path.read_text())
+        self.assertEqual(payload["jobs"], workers)
+        if legacy:
+            del payload["requested_jobs"]
+            results_path.write_text(json.dumps(payload))
+        with patch.object(
+            runner, "default_local_jobs", side_effect=AssertionError("sized from this host")
+        ):
+            code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        record_id = self.record_id()
+        envelope = self.envelope(record_id)
+        self.assertEqual(envelope["args"], ["run", EXPERIMENT, *flags])
+        self.assertIs(envelope["args_verified"], not legacy)
+        self.assertEqual(envelope["campaign"]["workers"], workers)
+        text = (self.root / "sim" / EXPERIMENT / "records" / f"{record_id}.md").read_text()
+        self.assertIn(f"s on {workers} worker(s))", text)
+        self.assertEqual("arguments not verified" in text, legacy)
+        self.assertEqual(self.lint_evidence(), [])
+
+    def test_record_accepts_the_workers_an_explicit_jobs_flag_ran(self):
+        self._assert_records_workers(("-j", "3"), 3)
+
+    def test_record_accepts_an_explicit_jobs_flag_above_the_default_ceiling(self):
+        above = spot_campaign.MAX_JOBS + 4
+        self._assert_records_workers(("-j", str(above)), above)
+
+    def test_record_accepts_a_legacy_payload_above_the_default_ceiling_with_its_flag(self):
+        above = spot_campaign.MAX_JOBS + 4
+        self._assert_records_workers(("-j", str(above)), above, legacy=True)
+
+    def test_record_accepts_the_default_workers_of_a_zero_jobs_flag(self):
+        self._assert_records_workers(("--jobs", "0"), spot_campaign.MAX_JOBS)
+
+    def test_record_accepts_the_default_of_an_instance_smaller_than_the_ceiling(self):
+        self._assert_records_workers((), 2, instance_cpus=2)
+
+    def test_record_accepts_a_legacy_default_of_an_instance_smaller_than_the_ceiling(self):
+        self._assert_records_workers((), 2, legacy=True, instance_cpus=2)
+
     def _retried(self, collected: Path, count: int = 1) -> None:
         path = collected / "run.json"
         run = json.loads(path.read_text())
