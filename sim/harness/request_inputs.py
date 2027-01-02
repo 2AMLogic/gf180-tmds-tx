@@ -342,14 +342,12 @@ def request_measurements(
     the item 5 envelope writer used to call the translator and the tagger
     themselves and wrote such a request.
 
-    Every translated ``expr`` entry is checked, as emitted: ``klt sim``
-    applies both rules to that form. ``check_cards`` (the default) also
-    holds every ``measure`` entry to them before it is translated, raw
-    cards and ``PARAM`` formulas included -- the batch record leg's rule.
-    The envelope and PEX writers pass ``False``: the pinned ``klt sim``
-    (0.10.0) validates a request carrying a continued raw card or a
-    digit-leading ``.meas`` name, and a bench written that way stays
-    expressible there.
+    With ``check_cards=True`` (the batch default), check every ``measure``
+    entry before translation, including raw cards and ``PARAM`` formulas.
+    Recheck emitted ``expr`` entries only when node rewrites could introduce
+    a line break. The envelope and PEX writers pass ``False`` to check only
+    emitted ``expr`` entries because the pinned ``klt sim`` (0.10.0) accepts
+    continued raw cards and digit-leading ``.meas`` names.
 
     Every refusal -- these and the translator's and tagger's own -- is an
     :class:`EnvelopeError`, the :class:`BatchError` the batch leg catches.
@@ -358,9 +356,12 @@ def request_measurements(
         for name, expr in tb.measure.items():
             _check_shape(tb, name, expr)
     entries = translate_measurements(tb, node_rewrites=node_rewrites, kind=kind)
-    for entry in entries:
-        if "expr" in entry:
-            _check_shape(tb, entry["name"], entry["expr"])
+    # Without node rewrites, translation preserves names and only strips
+    # m_ prefixes from references. The captured identifier cannot add CR or LF.
+    if not check_cards or node_rewrites:
+        for entry in entries:
+            if "expr" in entry:
+                _check_shape(tb, entry["name"], entry["expr"])
     if not tb.checks and not spec_rows:
         # Translation already produced fresh entries for this request.
         return entries
