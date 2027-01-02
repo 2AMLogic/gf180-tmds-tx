@@ -59,8 +59,11 @@ an ID a shell would rewrite still names its own campaign when pasted.
 ``klt yield`` per corner with the pinned grading build
 (``klayout-tools[yield]==<pin>``, the extra ``klt yield`` needs), writes
 ``samples_<corner>.json`` / ``yield_<corner>.json`` beside the reports, and
-refuses any report that would not grade: an insufficient sample, an
+refuses any report that would not grade: a JSON object repeating a key
+(``harness.provenance.decode_json``, issue #2271 -- never saved, where
+``json.loads`` would keep the last member), an insufficient sample, an
 undetected control, an errored draw or a measurement outside its limits.
+Every other report is saved as ``klt`` wrote it, grading problems or none.
 """
 
 from __future__ import annotations
@@ -80,6 +83,7 @@ sys.path.insert(0, str(SIM_DIR))
 from harness import batch  # noqa: E402
 from harness.corners import CORNER_SETS, CORNERS  # noqa: E402
 from harness.pdk import GF180_NGSPICE_DESIGN_INCLUDE, PINNED_PDK  # noqa: E402
+from harness.provenance import RepeatedKeyError, decode_json  # noqa: E402
 from harness.report import allocate_record_id  # noqa: E402
 from harness.testbench import is_finite_number  # noqa: E402
 
@@ -323,8 +327,13 @@ def cmd_derive(record_id: str, klt: str, n: int) -> int:
         )
         samples.write_text(derived)
         text = _run(klt, ["yield", f"{rel}/{samples.name}", "--format", "json"])
+        try:
+            yield_report = decode_json(text)
+        except RepeatedKeyError as repeat:
+            print(f"{rel}/{report.name}: ambiguous klt yield report, not saved: {repeat}")
+            failed += 1
+            continue
         report.write_text(text)
-        yield_report = json.loads(text)
         problems = report_problems(yield_report, n)
         print(
             f"{rel}/{report.name}: klt yield status {yield_report.get('status')},"

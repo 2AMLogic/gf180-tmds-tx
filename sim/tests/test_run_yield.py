@@ -12,7 +12,9 @@ command ``write`` prints, which carries the writer's sample count (issue
 #1931), every printed command as a real shell delivers it (issue #2063),
 and what
 ``report_problems`` accepts as a report that would grade ``met`` for T1
-item 6 (synthetic reports shaped like ``klt yield``'s). The last class
+item 6 (synthetic reports shaped like ``klt yield``'s, decoded as
+``derive`` does: a report repeating a JSON key is refused before it is
+saved, issue #2271). The last class
 turns the committed evidence into a contract: every ``klt yield`` report
 ``signoff/manifest.json`` cites for item 6
 (analog) must still pass ``report_problems``, must pin the samples
@@ -49,7 +51,7 @@ from _harness_fixtures import (  # noqa: E402
     run_cli,
 )
 from harness import pdk as pdk_mod  # noqa: E402
-from harness.provenance import digest_and_text  # noqa: E402
+from harness.provenance import decode_json, digest_and_text  # noqa: E402
 
 YIELD_DIR = SIM_DIR / "cml-driver-mismatch" / "yield"
 #: The five process corners item 6 is claimed at, one ``klt yield`` report
@@ -440,6 +442,63 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("400 usable samples, expected 200", out)
 
+    def test_a_yield_report_repeating_a_key_fails_its_corner_and_is_not_saved(self):
+        """Issue #2271: ``json.loads`` keeps the last of two members, so a tt
+        report writing ``n`` 100 then 200 graded as 200 draws. Either order
+        fails that corner naming the report and the key, leaves no yield
+        report behind in the fresh campaign, and still derives the rest."""
+        clean = json.dumps(_yield_report())
+        head, member, tail = clean.partition('"n": 200')
+        self.assertEqual(member, '"n": 200')
+        for first, second in ((100, 200), (200, 100)):
+            record_id = f"20990101-000000-{first:07d}"
+            with self.subTest(order=(first, second)):
+                code, out = run_cli(run_yield.main, ["write", "--record-id", record_id])
+                self.assertEqual(code, 0, out)
+                campaign = self.yield_root / record_id
+                reports = {
+                    corner: f'{head}"n": {first}, "n": {second}{tail}' if corner == "tt" else clean
+                    for corner in PROCESS_CORNERS
+                }
+                with mock.patch.object(
+                    run_yield, "_run",
+                    side_effect=lambda klt, args: (
+                        reports[Path(args[1]).name.removeprefix("samples_").removesuffix(".json")]
+                        if args[0] == "yield" else "{}\n"
+                    ),
+                ):
+                    code, out = run_cli(run_yield.main, ["derive", record_id])
+                self.assertEqual(code, 1, out)
+                self.assertIn(
+                    f"sim/cml-driver-mismatch/yield/{record_id}/yield_tt.json:"
+                    " ambiguous klt yield report, not saved: object repeats key 'n'",
+                    out,
+                )
+                self.assertIn("FAIL: 1 report(s) would not grade", out)
+                self.assertEqual(
+                    sorted(p.name for p in campaign.glob("yield_*.json")),
+                    sorted(f"yield_{corner}.json" for corner in PROCESS_CORNERS[1:]),
+                )
+                for corner in PROCESS_CORNERS[1:]:
+                    self.assertEqual((campaign / f"yield_{corner}.json").read_text(), clean)
+                self.assertEqual(len(list(campaign.glob("samples_*.json"))), len(PROCESS_CORNERS))
+
+    def test_a_report_that_only_fails_grading_is_still_saved_as_klt_wrote_it(self):
+        """Issue #2271: an unambiguous report is committed before grading,
+        so one that is short stays on disk as the record of what failed."""
+        record_id = "20990101-000000-abcdef0"
+        self.assertEqual(run_cli(run_yield.main, ["write", "--record-id", record_id])[0], 0)
+        campaign = self.yield_root / record_id
+        code, out, _ = self._derive(["derive", record_id], 100)
+        self.assertEqual(code, 1, out)
+        self.assertIn("100 usable samples, expected 200", out)
+        self.assertEqual(
+            sorted(p.name for p in campaign.glob("yield_*.json")),
+            sorted(f"yield_{corner}.json" for corner in PROCESS_CORNERS),
+        )
+        for corner in PROCESS_CORNERS:
+            self.assertEqual((campaign / f"yield_{corner}.json").read_text(), json.dumps(_yield_report(n=100)))
+
     def test_a_record_id_claimed_during_write_is_refused_and_left_alone(self):
         record_id = "20990101-000000-abcdef0"
         campaign = self.yield_root / record_id
@@ -628,7 +687,7 @@ class CitedYieldReportTests(unittest.TestCase):
             corners.append(corner)
             with self.subTest(report=citation["file"]):
                 self.assertEqual(path.name, f"yield_{corner}.json")
-                report = json.loads(path.read_text())
+                report = decode_json(path.read_text())
                 samples = directory / f"samples_{corner}.json"
                 samples_digest, samples_text = digest_and_text(samples)
                 derived = json.loads(samples_text)
