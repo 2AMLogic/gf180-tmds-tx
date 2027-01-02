@@ -82,21 +82,41 @@ LOCAL_CONFIG = "pdk.local.json"
 #: it in the working directory's ``.spiceinit``). Every path that starts
 #: ngspice therefore seeds its startup from this one tuple instead of
 #: relying on the host: the batch and PEX request builders ship it as
-#: ``options.ngspice_init``, and the local launchers (the grid runner and the
-#: diagnostics) write it into ngspice's working directory as ``.spiceinit``
-#: through :func:`write_local_ngspice_init`.
+#: ``options.ngspice_init``, and the local launchers (the grid runner, a
+#: standalone ``runner.run_point`` and the diagnostics) write it into
+#: ngspice's working directory as ``.spiceinit`` through
+#: :func:`write_local_ngspice_init`. ngspice reads the first startup file it
+#: finds, so a working directory that holds one never reaches
+#: ``~/.spiceinit`` (measured on ngspice-47, issue #2181).
 GF180_NGSPICE_INIT = ("set wnflag=1", "set num_threads=1")
 
 
-def write_local_ngspice_init(workdir: Path) -> None:
+def write_local_ngspice_init(workdir: Path, *, keep_existing: bool = False) -> None:
     """Create ``workdir`` and write ``GF180_NGSPICE_INIT`` as its ``.spiceinit``.
 
     Call before launching ngspice with ``workdir`` as its working directory.
     It rewrites the file, so launchers that share a directory call it once,
     before any of them starts.
+
+    ``keep_existing`` is for a launcher that does not own the directory (a
+    standalone ``runner.run_point``, issue #2181): the file is created only
+    where there is none, and whatever is already at that name is left as the
+    caller put it. A later call then never rewrites a file a running ngspice
+    may be reading. The creation itself is not atomic, so a caller that
+    starts several launches at once in a fresh directory still seeds it
+    first.
     """
     workdir.mkdir(parents=True, exist_ok=True)
-    (workdir / ".spiceinit").write_text("\n".join(GF180_NGSPICE_INIT) + "\n")
+    startup = workdir / ".spiceinit"
+    text = "\n".join(GF180_NGSPICE_INIT) + "\n"
+    if not keep_existing:
+        startup.write_text(text)
+        return
+    try:
+        with startup.open("x") as created:
+            created.write(text)
+    except FileExistsError:
+        pass
 
 #: The device model library and the design include that precedes it, each
 #: PDK-relative (under the variant directory) so a ``klt sim`` request field

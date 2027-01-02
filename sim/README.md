@@ -168,7 +168,8 @@ sim/
 > solver's progress trace, one per accepted internal step. No netlist
 > directive suppresses these lines (verified on ngspice-47; `noinit` touches
 > only the node table), so the write site through which raw ngspice text
-> reaches a log -- `harness/runner.py`'s local backend, `run_point` -- drops
+> reaches a log -- `harness/runner.py`'s local backend, the one simulation
+> `run_grid` and `run_point` share -- drops
 > them at write time through `runner.filter_progress_trace`. They carry no
 > measurement and nothing in the tree reads them; every other line (`m_*`,
 > warnings, `No. of Data Rows`) is preserved byte for byte -- on issue
@@ -358,6 +359,16 @@ single-threaded. ngspice applies a working-directory `.spiceinit` before it
 opens the deck — the same `set` inside the deck's `.control` block is too
 late for model binding — so a local run needs no `~/.spiceinit` on the host
 (measured on ngspice-47, issue #415).
+
+Code that calls `runner.run_point` directly gets the same startup: a work
+directory with no `.spiceinit` is given the PDK's before ngspice launches
+there (issue #2181). ngspice reads the first startup file it finds — the
+working directory's, and `~/.spiceinit` only where there is none — so a
+point in a fresh directory runs on those two settings alone, on any host:
+personal defaults in a home `.spiceinit` do not reach it (measured on
+ngspice-47). To run a point on other settings, put a `.spiceinit` in its
+work directory first. `run_point` leaves one that is already there as it
+is; `run_grid` and the diagnostics replace theirs on every run.
 
 A run looks `ngspice` up on `PATH` once, from the directory it was invoked
 in, and launches that executable by absolute path for every point. The

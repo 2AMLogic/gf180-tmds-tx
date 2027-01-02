@@ -116,6 +116,47 @@ class PdkNgspicePathTests(unittest.TestCase):
         )
 
 
+class LocalNgspiceInitTests(unittest.TestCase):
+    """``write_local_ngspice_init`` creates the launch directory and gives it
+    the PDK's ``.spiceinit`` (issue #415). A launcher that owns the directory
+    -- the grid runner, the diagnostics -- replaces the file. One that does
+    not -- a standalone ``runner.run_point`` -- passes ``keep_existing``, and
+    a file already there stays as its caller wrote it (issue #2181).
+    """
+
+    STARTUP = b"set wnflag=1\nset num_threads=1\n"
+
+    def setUp(self):
+        self.workdir = make_temp_dir(self) / "not" / "there" / "yet"
+        self.startup = self.workdir / ".spiceinit"
+
+    def test_the_startup_text_is_the_shared_tuple(self):
+        pdk_mod.write_local_ngspice_init(self.workdir)
+        self.assertEqual(
+            self.startup.read_text().splitlines(), list(pdk_mod.GF180_NGSPICE_INIT)
+        )
+        self.assertEqual(self.startup.read_bytes(), self.STARTUP)
+
+    def test_the_default_replaces_a_file_already_there(self):
+        for theirs in (None, b"set num_threads=4\n", b""):
+            with self.subTest(theirs=theirs):
+                if theirs is not None:
+                    self.startup.write_bytes(theirs)
+                pdk_mod.write_local_ngspice_init(self.workdir)
+                self.assertEqual(self.startup.read_bytes(), self.STARTUP)
+
+    def test_keep_existing_creates_a_missing_file_and_leaves_one_that_is_there(self):
+        for theirs in (None, b"set num_threads=4\n", b""):
+            with self.subTest(theirs=theirs):
+                if theirs is not None:
+                    self.startup.write_bytes(theirs)
+                pdk_mod.write_local_ngspice_init(self.workdir, keep_existing=True)
+                self.assertEqual(
+                    self.startup.read_bytes(), self.STARTUP if theirs is None else theirs
+                )
+        self.assertEqual([p.name for p in self.workdir.iterdir()], [".spiceinit"])
+
+
 class PdkVersionTests(unittest.TestCase):
     """Issue #675: ``Pdk.version`` reads ``SOURCES`` once per lookup and
     parses both formats from that one text -- the named ``open_pdks`` entry
