@@ -93,7 +93,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 from sim.harness.pdk import Pdk  # noqa: E402
-from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses netlist_instances)
+from flow import pnr_tmds_encoder as pnr  # noqa: E402  (reuses instance_declarations)
 from flow import synth_tmds_encoder as synth  # noqa: E402  (reuses STD_CELL_LIB/CELL_PREFIX)
 
 BUILD_DIR = REPO_ROOT / "flow" / "build" / "gate_level_sim"
@@ -101,12 +101,10 @@ BUILD_DIR = REPO_ROOT / "flow" / "build" / "gate_level_sim"
 CLOCK_PERIOD_NS = 50  # see this module's docstring, "Test clock period"
 
 _GUARD_PREFIX = synth.CELL_PREFIX.upper()
-_CELL_NAME_PATTERN = re.escape(synth.CELL_PREFIX) + r"[a-z0-9_]+"
 _GUARD_BLOCK_RE = re.compile(
     rf"^`ifndef ({re.escape(_GUARD_PREFIX)}\w+_V)\n.*?\n`endif // \1\n",
     re.MULTILINE | re.DOTALL,
 )
-_MODULE_REF_RE = re.compile(rf"\b({_CELL_NAME_PATTERN})\s+\S+\s*\(")
 _IFNONE_EDGE_RE = re.compile(
     r"\tifnone\n\t// comb arc (?:posedge|negedge)[^\n]*\n"
     r"\t\s*\((?:posedge|negedge)\s+(\w+)\s*=>\s*\((\w+)(?::\w+)?\)\)\s*=\s*(\([^;]*\));\n\n?"
@@ -119,6 +117,11 @@ class GateLevelSimError(RuntimeError):
 
 def guard_for(cell_type: str) -> str:
     return f"{_GUARD_PREFIX}{cell_type[len(synth.CELL_PREFIX):].upper()}_V"
+
+
+def _instantiated_types(text: str) -> set[str]:
+    """Collect types directly because modules in one guard can reuse instance names."""
+    return {cell for cell, _ in pnr.instance_declarations(text)}
 
 
 def transitive_closure(used_types: set[str], blocks: dict[str, str]) -> list[str]:
@@ -134,7 +137,7 @@ def transitive_closure(used_types: set[str], blocks: dict[str, str]) -> list[str
         if g not in blocks:
             raise GateLevelSimError(f"no vendor-library block found for guard {g}")
         needed.add(g)
-        for ref in set(_MODULE_REF_RE.findall(blocks[g])):
+        for ref in _instantiated_types(blocks[g]):
             worklist.append(guard_for(ref))
     return sorted(needed)
 
@@ -177,7 +180,7 @@ def build_filtered_library(pdk: Pdk, netlist_text: str) -> Path:
     if not blocks:
         raise GateLevelSimError(f"found no guarded cell blocks in {lib_path}")
 
-    used_types = set(pnr.netlist_instances(netlist_text).values())
+    used_types = _instantiated_types(netlist_text)
     needed = transitive_closure(used_types, blocks)
 
     out_blocks = []
