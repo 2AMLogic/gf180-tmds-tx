@@ -285,9 +285,9 @@ def compute_bridge(
 
     bridge_bbox = (
         min(pin_a.bbox[0], pin_b.bbox[0]),
-        min(pin_a.bbox[1], pin_b.bbox[1]),
+        pin_a.bbox[1],
         max(pin_a.bbox[2], pin_b.bbox[2]),
-        max(pin_a.bbox[3], pin_b.bbox[3]),
+        pin_a.bbox[3],
     )
     return bridge_bbox, pin_a, pin_b
 
