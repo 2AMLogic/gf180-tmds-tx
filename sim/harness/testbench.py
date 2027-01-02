@@ -77,6 +77,14 @@ A manifest may declare a ``crossings`` block: crossing count, edge
 displacement and shortest pulse of one or more signals, expanded like
 ``transitions`` into expression measurements (``harness/crossings.py``).
 
+## Complementary input pairs (issue #2086)
+
+A manifest may declare an ``input_pairs`` block: the complement skew of each
+P/N pair it names, and on request each leg's levels, edge counts and edge
+times. Each pair's two probes are declared once and ``load`` expands the
+block into expression measurements ahead of the manifest's own ``measure``
+entries (``harness/crossings.py``).
+
 ## Per-rate transient windows (issue #405)
 
 A transient bench whose operating points need different ``.tran`` windows
@@ -114,6 +122,7 @@ import operator
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 
 from . import REPO_ROOT
@@ -124,6 +133,7 @@ from .corners import (
     DEFAULT_TEMPERATURES_C,
 )
 from .crossings import expand as expand_crossings
+from .crossings import expand_input_pairs
 from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
@@ -572,6 +582,55 @@ def _mapping(value: object, path: Path) -> dict:
     return _unique_object(value, path)
 
 
+def _measurements(manifest: dict, path: Path) -> dict[str, str]:
+    """Check ngspice vector names before merging measurements in evaluation order.
+
+    Explicit expressions can read transition and input-pair measurements.
+    Crossings read only node vectors and their own entries, so they come last.
+    ngspice lowercases vector names, so a later assignment can overwrite an
+    earlier reading even when their JSON keys differ (#2123).
+    """
+    declared = _mapping(_require(manifest, "measure", path), path)
+    if not declared:
+        raise ValueError(f"{path}: 'measure' must define at least one measurement")
+
+    groups = {}
+    if "transitions" in manifest:
+        groups["transitions"] = expand_transitions(manifest["transitions"], str(path))
+    if "input_pairs" in manifest:
+        groups["input_pairs"] = expand_input_pairs(manifest["input_pairs"], str(path))
+    groups["measure"] = declared
+    if "crossings" in manifest:
+        groups["crossings"] = expand_crossings(manifest["crossings"], str(path))
+
+    first: dict[str, str] = {}
+    conflicts: set[str] = set()
+    for name in chain.from_iterable(groups.values()):
+        if not name.replace("_", "").isalnum():
+            raise ValueError(
+                f"{path}: measurement name {name!r} must be alphanumeric/underscore "
+                "(it becomes an ngspice vector name)"
+            )
+        key = name.lower()
+        if key in first:
+            conflicts.update((first[key], name))
+        else:
+            first[key] = name
+    if conflicts:
+        message = f"{path}: duplicate measurement names {sorted(conflicts)} (ngspice ignores case)"
+        for block, entries in groups.items():
+            if block != "measure":
+                generated = sorted(name for name in conflicts if name in entries)
+                if generated:
+                    message += f". {generated} are also expanded by the {block!r} block"
+        raise ValueError(message)
+
+    leading, *rest = groups.values()
+    for group in rest:
+        leading.update(group)
+    return leading
+
+
 def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
     """Locate a DUT netlist named by a manifest or by ``--dut``.
 
@@ -747,41 +806,7 @@ def load(
     if not netlist.is_file():
         raise FileNotFoundError(f"{manifest_path}: netlist {netlist} does not exist")
 
-    declared = _mapping(_require(manifest, "measure", manifest_path), manifest_path)
-    if not declared:
-        raise ValueError(f"{manifest_path}: 'measure' must define at least one measurement")
-    # A 'transitions' block expands to ordinary expression measurements
-    # (harness/transitions.py). They come first: the control block evaluates
-    # 'measure' in order, and the manifest's own entries may read them. The
-    # decoded objects are the maps the Testbench carries; a fresh one is
-    # built only where the block's entries have to precede the manifest's.
-    measure: dict[str, str] = declared
-    if "transitions" in manifest:
-        measure = expand_transitions(manifest["transitions"], str(manifest_path))
-        clash = sorted(measure.keys() & declared.keys())
-        if clash:
-            raise ValueError(
-                f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
-                "that the 'transitions' block expands to"
-            )
-        measure.update(declared)
-    # A 'crossings' block (harness/crossings.py) reads only node vectors and
-    # its own entries, so it follows the manifest's measurements.
-    if "crossings" in manifest:
-        crossings = expand_crossings(manifest["crossings"], str(manifest_path))
-        clash = sorted(crossings.keys() & measure.keys())
-        if clash:
-            raise ValueError(
-                f"{manifest_path}: measurement(s) {clash} are also expanded by "
-                "the 'crossings' block"
-            )
-        measure.update(crossings)
-    for key in measure:
-        if not key.replace("_", "").isalnum():
-            raise ValueError(
-                f"{manifest_path}: measurement name {key!r} must be alphanumeric/underscore "
-                "(it becomes an ngspice vector name)"
-            )
+    measure = _measurements(manifest, manifest_path)
 
     dut_value = dut if dut is not None else manifest.get("dut")
     dut_path = resolve_dut(dut_value, directory) if dut_value else None
