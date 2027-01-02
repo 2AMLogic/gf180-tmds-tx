@@ -72,6 +72,7 @@ from . import (
     REPO_ROOT,
     SIM_DIR,
     VERDICT_EXIT_CODES,
+    artifact_manifest,
     corners as corners_mod,
     evidence_store,
     report,
@@ -110,7 +111,9 @@ REQUIRED_PDK_KEYS = ("path", "variant", "discovered_via")
 
 #: An envelope is committed to a public repository: it may name a job, an
 #: image and a commit, never where the job's bytes live or who pays for them.
-PUBLIC_SAFE_RE = re.compile(r"(?:s3|https?)://|arn:aws:|\b\d{12}\b")
+#: The first is the stored-evidence manifests' rule, shared so the two cannot
+#: drift apart; the 12-digit account id is the envelope's alone.
+PUBLIC_SAFE_RE = re.compile(rf"{artifact_manifest.STORAGE_LOCATION}|\b\d{{12}}\b")
 LEDGER_SPEND_KEYS = (
     "ended_at",
     "emitted_at",
