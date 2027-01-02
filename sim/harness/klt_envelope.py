@@ -373,8 +373,6 @@ def measurements_mismatch(saved: object, definitions: list[dict]) -> str | None:
     card), ``limits`` and ``spec_row``. A bound saved as ``false`` is not the
     bench's ``0.0`` (:func:`_same_json`). Nothing else in the request is read.
     """
-    if _same_json(saved, definitions):
-        return None
     if not isinstance(saved, list):
         return "the request has no measurements list"
     for position, (old, new) in enumerate(zip(saved, definitions), start=1):
@@ -389,6 +387,8 @@ def measurements_mismatch(saved: object, definitions: list[dict]) -> str | None:
             if key not in old or key not in new or not _same_json(old[key], new[key])
         ]
         return f"measurement {name!r} differs in {', '.join(keys)}"
+    if len(saved) == len(definitions):
+        return None
     return f"{len(saved)} measurements where the bench has {len(definitions)}"
 
 
