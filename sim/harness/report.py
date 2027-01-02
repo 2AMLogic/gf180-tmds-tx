@@ -209,7 +209,7 @@ def allocate_record_id(
     returns true. By default, an existing Markdown record occupies the ID.
     The envelope and yield writers check their own artifacts. The Spot
     predicate treats an existing record as available when its job and
-    ``Supersedes`` value match the publication being retried.
+    parsed ``Supersedes`` value match the publication being retried.
 
     The id carries the short sha alone, so when ``short_sha`` is omitted
     this reads ``HEAD`` and nothing else: no branch lookup and no
@@ -1106,6 +1106,16 @@ def _batch_job_lines(record: dict) -> list[str]:
     return lines
 
 
+def supersedes_line(supersedes: str) -> str:
+    """Format a record's **Supersedes** field line.
+
+    The text is written as supplied, and ``(none)`` stands for an empty one.
+    A reader sees that line through ``evidence_lint.parse_fields``, which
+    strips it, so compare two of these lines by their parsed value.
+    """
+    return f"- **Supersedes**: {supersedes or '(none)'}"
+
+
 def render_record(record: dict, experiment: str) -> str:
     """Render the ratified ``records/<record-id>.md`` summary.
 
@@ -1168,7 +1178,7 @@ def render_record(record: dict, experiment: str) -> str:
         f"  - Netlist snapshot: `sim/{experiment}/{SNAPSHOT_DIR}/{record_id}.spice`",
         f"  - Stored evidence manifest: `{stored['manifest']}`",
         f"- **Timestamp / author**: {record['started_utc']}, {env['user']}",
-        f"- **Supersedes**: {record['supersedes'] or '(none)'}",
+        supersedes_line(record["supersedes"]),
         "",
         "## Environment",
         "",

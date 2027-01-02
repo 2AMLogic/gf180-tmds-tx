@@ -1041,6 +1041,21 @@ class ConsoleGridLinesTests(unittest.TestCase):
         )
 
 
+class SupersedesLineTests(unittest.TestCase):
+    """Issue #2177: the record writer and the Spot retry check share this
+    line, so its bytes are the committed records' bytes."""
+
+    def test_the_line_holds_the_text_as_supplied_or_none(self):
+        record_id = "20260101-000000-abc1234"
+        for supplied, line in (
+            ("", "- **Supersedes**: (none)"),
+            (record_id, f"- **Supersedes**: {record_id}"),
+            (f"  {record_id}", f"- **Supersedes**:   {record_id}"),
+        ):
+            with self.subTest(supplied=supplied):
+                self.assertEqual(report_mod.supersedes_line(supplied), line)
+
+
 class OperatingPointLinesTests(unittest.TestCase):
     """Issue #1984: a rate-bearing record renders the timing its bench
     declared. One with no such settings is an error, never a record that
