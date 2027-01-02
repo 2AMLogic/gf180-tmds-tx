@@ -75,7 +75,13 @@ if str(PEX_DIR) not in sys.path:
     sys.path.insert(0, str(PEX_DIR))
 
 import gen_requests as gen  # noqa: E402
-from _harness_fixtures import grid_of, make_temp_dir, request_units  # noqa: E402
+from _harness_fixtures import (  # noqa: E402
+    grid_of,
+    make_temp_dir,
+    request_units,
+    section_edits,
+    with_process_entry,
+)
 from harness import batch as batch_mod  # noqa: E402
 from harness import corners as corners_mod  # noqa: E402
 from harness import klt_envelope as envelope_mod  # noqa: E402
@@ -1510,24 +1516,11 @@ class SweptRequestTests(unittest.TestCase):
         refuses any ``sections`` but the named harness corner's, in order,
         and says which request and which corner (issue #1938)."""
         stem = "cml-driver-eye-mask_270mbps"
-        text = gen.generate_all()[gen.REQUESTS_DIR / f"{stem}.json"]
-        slow = list(corners_mod.CORNERS["ss"].sections)
-        cases = {
-            "typical diode": {
-                "sections": [s.replace("diode_ss", "diode_typical") for s in slow]
-            },
-            "all typical": {"sections": list(corners_mod.CORNERS["tt"].sections)},
-            "reversed": {"sections": slow[::-1]},
-            "omitted": {},
-        }
-        for label, sent in cases.items():
+        request = json.loads(gen.generate_all()[gen.REQUESTS_DIR / f"{stem}.json"])
+        for label, entry in section_edits("ss").items():
             with self.subTest(sections=label):
-                request = json.loads(text)
-                processes = request["corners"]["process"]
-                index = [process["name"] for process in processes].index("ss")
-                processes[index] = {"name": "ss", **sent}
                 with self.assertRaises(AssertionError) as ctx:
-                    request_units(request)
+                    request_units(with_process_entry(request, "ss", entry))
                 self.assertIn(f"bodies/{stem}.spice", str(ctx.exception))
                 self.assertIn("corner 'ss'", str(ctx.exception))
 

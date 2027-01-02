@@ -13,6 +13,7 @@ committed-record readers parse their records afresh on every call.
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as _dt
 import hashlib
 import importlib.util
@@ -309,6 +310,35 @@ def request_units(request: dict, *, rated: bool = True) -> list[corners_mod.PvtP
         for temp in corners["temperature_c"]
         for row in rows
     ]
+
+
+def section_edits(name: str) -> dict[str, dict]:
+    """What a process entry named ``name`` can carry beside its name in
+    place of that corner's sections, by case label: another corner's whole
+    bundle, one diode section, the list reversed, no list (issue #2107's four
+    edits). Built afresh on every call. A suite spells out the diagnostic it
+    expects itself."""
+    own = list(corners_mod.CORNERS[name].sections)
+    other = corners_mod.CORNERS["tt" if name != "tt" else "ss"]
+    diode = next(i for i, section in enumerate(own) if section.startswith("diode_"))
+    swapped = list(own)
+    swapped[diode] = "diode_ss" if own[diode] == "diode_typical" else "diode_typical"
+    return {
+        "another corner's bundle": {"sections": list(other.sections)},
+        "one diode section": {"sections": swapped},
+        "reversed": {"sections": own[::-1]},
+        "omitted": {},
+    }
+
+
+def with_process_entry(request: dict, name: str, entry: dict) -> dict:
+    """A deep copy of ``request`` whose process entry ``name`` keeps its name
+    and its place and carries ``entry``'s keys instead of its own."""
+    doctored = copy.deepcopy(request)
+    processes = doctored["corners"]["process"]
+    index = [process["name"] for process in processes].index(name)
+    processes[index] = {"name": name, **entry}
+    return doctored
 
 
 def make_point(
