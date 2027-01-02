@@ -73,7 +73,7 @@ from .batch import (
     swept_point,
 )
 from .corners import (
-    LogNameCollision,
+    PointNameError,
     PvtPoint,
     RequestCornerError,
     ResolvedGrid,
@@ -669,7 +669,7 @@ def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> li
                 errors, ordered = _report_grid(status, rows, tb, expected_points)
                 problems.extend(label + error for error in errors)
                 points.extend(ordered)
-        except (EnvelopeError, LogNameCollision) as exc:
+        except (EnvelopeError, PointNameError) as exc:
             problems.append(str(exc))
     if problems:
         return problems

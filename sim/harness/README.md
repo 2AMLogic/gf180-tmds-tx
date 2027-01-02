@@ -126,6 +126,13 @@ the naming `sim/README.md` ratifies — and one raw `<corner-id>.log`, stored
 via the artifact broker for manifest-forward runs (see "Stored evidence"
 below) or committed under `corners/<record-id>/` for legacy records.
 
+Temperature and rate labels use up to six significant digits in decimal
+form. For example, `1e-5` prints as `0.00001c` for temperature and
+`0p00001mbps` for rate. The record uses `0.00001 Mbps/lane`. For custom
+benches that previously wrote exponents, update any filename patterns and
+use the same harness revision for Spot `run` and `record`, which checks
+each corner id exactly.
+
 **One log per point, checked before anything runs.** The corner id prints
 each axis at a fixed precision — `3.30v` for 3.2967, 3.3 and 3.3033 V alike,
 `27c` for 27.00001 °C — so a grid can hold two points that spell one
@@ -140,6 +147,9 @@ repeated log and the points that share it:
 ```
 error: 3 grid points would write one log, tt_27c_3.30v_270mbps.log: tt 27.0c 3.2967v 270.0mbps, tt 27.0c 3.3v 270.0mbps, tt 27.0c 3.3033v 270.0mbps. A corner id prints each axis at a fixed precision, so give these points values that spell distinct corner ids.
 ```
+
+The same check refuses a grid if any `<corner-id>.spice` filename exceeds
+255 bytes after decimal expansion. The deck suffix is longer than `.log`.
 
 Override any axis from the command line:
 

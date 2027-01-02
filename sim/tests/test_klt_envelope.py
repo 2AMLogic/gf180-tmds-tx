@@ -1335,6 +1335,18 @@ class GridProblemTests(unittest.TestCase):
                     "3 grid points would write one log, tt_-40c_3.30v_742p5mbps.log", problems[0]
                 )
 
+    def test_an_overlong_point_name_is_a_reported_problem(self):
+        """A name too long to write is refused like a repeated one, as a
+        problem naming the limit rather than an uncaught error."""
+        eye = _TB_BY_NAME["cml-driver-eye"]
+        overlong = replace(eye, temperatures_c=(1e-300,))
+        report = _synthetic_report(eye)
+        with mock.patch.object(klt, "evaluate_results") as grade:
+            problems = klt.grid_problems([(None, report)], overlong)
+            grade.assert_not_called()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertRegex(problems[0], r"\.spice filename.*255-byte limit")
+
     def test_rounded_corner_id_cannot_hide_a_different_operating_point(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
         points = list(klt.resolve_envelope_grid(tb).points)

@@ -953,7 +953,7 @@ def _simulate_point(
     ``workdir``, its ``.spiceinit`` and ``log_dir`` -- a grid once, before
     its first worker starts.
     """
-    deck_path = workdir / f"{point.corner_id}.spice"
+    deck_path = workdir / point.deck_name
     log_path = log_dir / point.log_name
     deck_path.write_text(
         compose_deck(tb, pdk, point, commands, pdk_version, options=options, dut=dut)
