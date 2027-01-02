@@ -348,8 +348,8 @@ class CampaignCase(unittest.TestCase):
             self.runner_env() if env is None else env,
         )
 
-    def results(self) -> dict:
-        return json.loads((self.root / OUT_REL / spot_campaign.RESULTS_NAME).read_text())
+    def results(self, out_rel: str = OUT_REL) -> dict:
+        return json.loads((self.root / out_rel / spot_campaign.RESULTS_NAME).read_text())
 
     def collected(self, exit_code: int = 0) -> Path:
         """Move the runner's output so the worker can only read it from the shard."""
@@ -592,11 +592,33 @@ class RunTests(CampaignCase):
         self.assertEqual(payload["runner"][spot_campaign.ENV_COMMIT], env[spot_campaign.ENV_COMMIT])
         self.assertEqual(payload["runner"][spot_campaign.ENV_SOURCE_COMMIT], self.head)
         self.assertEqual(payload["runner"][spot_campaign.ENV_SRC_SHA256], TARBALL_SHA)
-        self.assertEqual(payload["image"]["pin_digest"], PIN_DIGEST)
-        self.assertEqual(payload["image"]["tools"]["ngspice"], "47")
+        self.assertEqual(
+            payload["image"],
+            {
+                "pin_digest": PIN_DIGEST,
+                "built_at": "2026-12-01T00:00:00Z",
+                "tools": {"ngspice": "47", "klt": "0.10.0"},
+                "gf180mcu_open_pdks": "f6eeac7d",
+            },
+        )
         logs = sorted((self.root / OUT_REL / "logs").glob("*.log"))
         self.assertEqual([log.name for log in logs], sorted(f"{c}.log" for c in GRID))
         self.assertTrue(all(log.stat().st_size > 0 for log in logs))
+
+    def test_run_keeps_results_when_the_optional_image_manifest_is_unusable(self):
+        repeated = '{"tools": {"ngspice": "46", "ngspice": "47"}}'
+        for index, text in enumerate((repeated, "[]", "{", None)):
+            with self.subTest(manifest=text):
+                if text is None:
+                    self.image_manifest.unlink()
+                else:
+                    self.image_manifest.write_text(text)
+                out = f"{OUT_REL}-{index}"
+                code, console = self.run_campaign(None, "--out", out)
+                self.assertEqual(code, spot_campaign.EXIT_OK, console)
+                payload = self.results(out)
+                self.assertEqual(payload["image"], {})
+                self.assertEqual([r["corner_id"] for r in payload["results"]], GRID)
 
     def test_run_launches_every_point_with_the_engine_its_receipt_names(self):
         """Issue #2064: the real lookup, grid and launches against two stub
@@ -2000,17 +2022,49 @@ class RecordTests(CampaignCase):
             json.dumps({"group": GROUP, "shards": list(shards)})
         )
 
-    def assert_group_receipt_refused(self, collected: Path, message: str):
+    def assert_receipt_refused(self, collected: Path, message: str, *extra: str):
         with (
             patch.object(evidence_store, "preflight") as preflight,
             patch.object(evidence_store, "store_run") as upload,
         ):
-            code, out = self.record(collected)
+            code, out = self.record(collected, *extra)
             preflight.assert_not_called()
             upload.assert_not_called()
         self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
         self.assertIn(message, out)
         self.assert_nothing_written()
+
+    def test_rejects_repeated_receipt_keys_before_storage(self):
+        """Issue #2216: a second exit_code of 0 used to hide a failed run.
+        A repeated key is ambiguous even inside a point or a shard entry."""
+        collected = self.finished()
+        results = collected / "files" / OUT_REL / spot_campaign.RESULTS_NAME
+        start, end = self.write_start_record(), self.write_ledger_record()
+        args = ("--start-record", str(start), "--ledger-record", str(end))
+        for path, key, good, bad in (
+            (collected / "run.json", "exit_code", 0, 2),
+            (collected / "status.json", "state", "done", "failed"),
+            (collected.parent / "group.json", "ok", True, False),
+            (results, "status", "ok", "failed"),
+            (self.stage / "job.json", "capacity", "spot", "on-demand"),
+            (self.stage / "inputs" / "spec.json", "shard", "s00", "s01"),
+            (start, "event", "start", "end"),
+            (end, "event", "end", "start"),
+        ):
+            original = path.read_text()
+            member = f'"{key}": {json.dumps(good)}'
+            conflict = f'"{key}": {json.dumps(bad)}'
+            self.assertIn(member, original)
+            pairs = (f"{conflict}, {member}", f"{member}, {conflict}", f"{member}, {member}")
+            try:
+                for pair in pairs:
+                    with self.subTest(receipt=path.name, pair=pair):
+                        path.write_text(original.replace(member, pair, 1))
+                        self.assert_receipt_refused(
+                            collected, f"{path}: object repeats key {key!r}", *args
+                        )
+            finally:
+                path.write_text(original)
 
     def assert_conflicting_group_receipt_refused(self, collected: Path, conflict: dict):
         """One job, one output directory, two receipts: the one that disagrees
@@ -2024,7 +2078,7 @@ class RecordTests(CampaignCase):
         ):
             with self.subTest(label):
                 self.list_group_shards(collected, *shards)
-                self.assert_group_receipt_refused(
+                self.assert_receipt_refused(
                     collected, "group.json shard disagrees with the completed campaign"
                 )
 
@@ -2091,7 +2145,7 @@ class RecordTests(CampaignCase):
         for label, shards in (("no shards", ()), ("another job only", (other,))):
             with self.subTest(label):
                 self.list_group_shards(collected, *shards)
-                self.assert_group_receipt_refused(
+                self.assert_receipt_refused(
                     collected, f"group.json lists no shard {JOB!r}"
                 )
 
@@ -2228,13 +2282,20 @@ class RecordTests(CampaignCase):
         records = self.root / "sim" / EXPERIMENT / report.RECORDS_DIR
         for path, invalid, error in (
             (records / f"{original_id}.job.json", "{", "cannot read job envelope"),
+            (
+                records / f"{original_id}.job.json",
+                rf'{{"j\u006fb": "other", "job": "{JOB}"}}',
+                "object repeats key 'job'",
+            ),
             (records / f"{original_id}.md", "# No predecessor field\n", "missing its Supersedes field"),
         ):
             with self.subTest(error=error):
                 original = path.read_bytes()
                 path.write_text(invalid)
-                code, out = self.record(collected)
+                with patch.object(evidence_store, "preflight") as preflight:
+                    code, out = self.record(collected)
                 path.write_bytes(original)
+                preflight.assert_not_called()
                 self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
                 self.assertIn(error, out)
                 self.assertEqual(self.record_id(), original_id)
