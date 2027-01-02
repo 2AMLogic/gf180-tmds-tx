@@ -613,6 +613,7 @@ def render_record(
     sha: str,
     dirty: bool,
     warnings: dict[str, str],
+    netlist_sha256: str,
 ) -> str:
     total_cells = sum(counts.values())
     seq_cells = sum(n for t, n in counts.items() if "dff" in t or "lat" in t)
@@ -688,7 +689,7 @@ def render_record(
 - **Reproducibility**: working tree {working_tree_status(dirty)} at commit `{sha}`.
 - **Links**:
   - RTL source: `rtl/tmds_encoder.v`
-  - Netlist: `flow/tmds_encoder/netlist/tmds_encoder.synth.v`
+  - Netlist: `flow/tmds_encoder/netlist/tmds_encoder.synth.v` -- SHA-256 `{netlist_sha256}`
   - Yosys script: `flow/tmds_encoder/reports/{rid}.synth.ys`
   - ABC `-constr` file: `flow/tmds_encoder/reports/{rid}.synth.constr`
   - Full log: `flow/tmds_encoder/reports/{rid}.synth.log`
@@ -740,6 +741,8 @@ def main() -> int:
                 nominal_liberty=liberty,
             )
             warnings = explained_warnings(log_text)
+            # Another run can replace NETLIST_PATH once this one is published.
+            netlist_sha256 = sha256(netlist)
             publish_output(netlist, NETLIST_PATH, allowed)
     except (SynthError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -764,6 +767,7 @@ def main() -> int:
                 sha=sha,
                 dirty=dirty,
                 warnings=warnings,
+                netlist_sha256=netlist_sha256,
             ),
         )
         if status:

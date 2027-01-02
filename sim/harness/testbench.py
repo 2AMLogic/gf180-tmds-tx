@@ -77,6 +77,10 @@ A manifest may declare a ``crossings`` block: crossing count, edge
 displacement and shortest pulse of one or more signals, expanded like
 ``transitions`` into expression measurements (``harness/crossings.py``).
 
+With ``"check_slots": true``, ``load`` limits each signal's crossing count
+to the number of crossings used to find its shortest pulse (issue #2085,
+``_with_slot_checks``). By default the block adds no checks.
+
 ## Complementary input pairs (issue #2086)
 
 A manifest may declare an ``input_pairs`` block: the complement skew of each
@@ -143,6 +147,7 @@ from .corners import (
 )
 from .crossings import expand as expand_crossings
 from .crossings import expand_input_pairs
+from .crossings import slot_checks as crossing_slot_checks
 from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
@@ -683,6 +688,45 @@ def _measurements(manifest: dict, path: Path) -> dict[str, str]:
     return leading
 
 
+def _with_slot_checks(checks: dict, derived: dict[str, dict], manifest_path: Path) -> dict:
+    """The manifest's ``checks`` with the maxima its ``crossings`` block
+    derives from ``slots`` (``crossings.slot_checks``, issue #2085).
+
+    The derived checks come first, in the block's signal order, and the
+    manifest's other checks follow in their own. A manifest check on a
+    derived name is merged into it: its other limits (a floor that makes the
+    signal a negative control) and its own description are kept, and the
+    derived description is used only where it wrote none. A ``max`` there is
+    refused, ``null`` included: it is a second copy of the search depth, the
+    one a changed ``slots`` would leave behind, and an unset one would read
+    as switching the derived limit off. Nothing derived (``check_slots``
+    absent or false) returns ``checks`` itself, so a bench that does not opt
+    in loads exactly as written.
+
+    An entry that is not an object is left for ``validate_checks``, which
+    refuses it by name.
+    """
+    if not derived:
+        return checks
+    merged: dict = {}
+    for name, limit in derived.items():
+        own = checks.get(name, {})
+        if not isinstance(own, dict):
+            continue
+        if "max" in own:
+            raise ValueError(
+                f"{manifest_path}: check {name!r} sets 'max', but 'crossings.check_slots' "
+                f"derives that limit from 'crossings.slots' ({limit['max']}) -- remove "
+                "the 'max' (its other limits are kept), or drop 'check_slots' to write "
+                "the maxima by hand"
+            )
+        merged[name] = {"max": limit["max"], **own}
+        merged[name].setdefault("description", limit["description"])
+    for name, spec in checks.items():
+        merged.setdefault(name, spec)
+    return merged
+
+
 def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
     """Locate a DUT netlist named by a manifest or by ``--dut``.
 
@@ -861,6 +905,9 @@ def load(
         raise FileNotFoundError(f"{manifest_path}: netlist {netlist} does not exist")
 
     measure = _measurements(manifest, manifest_path)
+    slot_checks: dict[str, dict] = {}
+    if "crossings" in manifest:
+        slot_checks = crossing_slot_checks(manifest["crossings"], str(manifest_path))
 
     dut_value = dut if dut is not None else manifest.get("dut")
     dut_path = resolve_dut(dut_value, directory) if dut_value else None
@@ -893,7 +940,9 @@ def load(
         ),
         measure=measure,
         params=params,
-        checks=_mapping(manifest.get("checks", {}), manifest_path),
+        checks=_with_slot_checks(
+            _mapping(manifest.get("checks", {}), manifest_path), slot_checks, manifest_path
+        ),
         solver_method=solver_method or "",
         rates_mbps=_rates(manifest.get("rates_mbps", []), manifest_path),
         transient=_mapping(manifest.get("transient", {}), manifest_path),

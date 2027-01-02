@@ -149,15 +149,13 @@ python3 sim/run_corners.py smoke-cml-pair --corners tt --temps -40 125   # a sub
 python3 sim/run_corners.py smoke-cml-pair --rates 742.5   # target rate only (needs --subset-reason or --no-write)
 ```
 
-**Subsets need a reason.** `sim/README.md` requires every record's *Corner
-matrix run* field to be the full mandated matrix "unless the record states why
-a subset was used". The runner enforces that: if the grid you asked for is
-missing a mandated temperature, a mandated supply, any of the five MOS
-corners (`tt`/`ff`/`ss`/`fs`/`sf`), or (for a testbench with a declared rate
-axis) a mandated rate, it refuses to write a record unless you supply
-`--subset-reason '<why>'` (which is copied verbatim into the record), or pass
-`--no-write` because you are only debugging. The refusal and the record both
-name what is missing — for the process axis, each absent corner:
+**Subsets need a reason.** `sim/README.md` requires a justification for any
+recorded grid missing a mandated temperature, supply, MOS corner
+(`tt`/`ff`/`ss`/`fs`/`sf`) or declared rate. Supply a nonblank string through
+`--subset-reason '<why>'` or the manifest's `subset_reason`. The runner checks
+the selected reason before simulation and copies it verbatim into the record.
+Use `--no-write` for debugging. Both the refusal and the record list the gaps,
+including each missing MOS corner.
 
 ```
 error: this run is a subset of the PVT matrix CLAUDE.md mandates:
@@ -220,8 +218,15 @@ minting a record:
   shares), every `checks` bound becomes `limits`, and each graded check is
   tagged with its DR-0013 row. Run the request on the batch fleet with
   `--report-out` into `sim/<experiment>/envelopes/<ID>.json`, then
-  `verify <experiment> <ID>`. For the eye mask, pass both record IDs together
-  to check UI spread across rates, or omit the IDs to check the cited pair.
+  `verify <experiment> <ID>`. Before a whole grid or rate slice can pass,
+  `verify` checks the saved analysis against the bench's effective window.
+  Both `verify` and `write` pass that analysis kind to
+  `klt_envelope.envelope_measurements`. Even if the grid passes, any change
+  in formula, limit, row tag or order fails verification. Submission options
+  may differ.
+  For the eye mask, pass both record IDs together to check UI spread across
+  rates, or omit the IDs to check the cited pair.
+
   `verify` also requires proof that the run read the bench's own inputs
   (`include_problems`, #2100). The body names its DUT and fragment by path,
   so its digest does not change when one of them does. The report's
@@ -235,6 +240,7 @@ minting a record:
   entry is a problem naming the record and the input, and the exit code is
   1. Only the bench's own two files are read. A report whose fragment or DUT
   has since changed fails here and needs a fresh run.
+
   A bench can declare additional envelope axes, for example
   `"envelope_sweeps": {"duty_pct": [50, 45, 55, 44.375]}`, with each
   parameter's deck default in `params`. The envelope writer includes every
@@ -759,6 +765,21 @@ the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
 ordinary `measure` expressions. `harness/crossings.py` documents the block
 and every name it expands to.
 
+The count `xn_X` covers the whole window, but the shortest pulse `xmin_X`
+uses only the first `slots` crossings. In issue #2085, cutting the search
+from 26 slots to 2 left the hand-written maxima at 26. The bench passed
+with a reported shortest pulse of 2.958 UI when the shortest pulse in
+the window was 0.959 UI.
+
+Set `"check_slots": true` to keep the limit in sync with the search depth.
+The loader adds `xn_X: {"max": <slots>}` for each signal in order, ahead
+of the manifest's other checks. An entry for the same `xn_X` keeps its
+other limits and description. For example, `sim/final-mux-stdcell` sets
+`"min": 13` on its same-edge negative control. The loader rejects an
+explicit `max` on any derived check, even `null`. The option defaults to
+`false`, so `sim/final-mux-stdcell-skew` can report counts without grading
+them.
+
 ### Complementary inputs: the `input_pairs` block
 
 The skew of a complementary pair is one formula over both legs, and written
@@ -861,7 +882,9 @@ size and sha256 per object. It fails closed: with `KLT_ARTIFACT_BROKER` unset,
 or a `klt` older than 0.10.1 (no `artifact put --name-prefix`), it exits 3
 before simulating; a broker failure after the grid exits 3 with the staged
 bytes kept and no manifest or record written. So does a put that exits 0 but
-leaves a manifest the committed-manifest lint would reject: the writer and
+leaves a manifest the committed-manifest lint would reject, or one whose
+entries do not describe the staged logs (each name, size and sha256 is
+compared with the staged log it must name): the writer and
 `scripts/check_artifact_manifests.py` read it with one function
 (`sim/harness/artifact_manifest.py`).
 

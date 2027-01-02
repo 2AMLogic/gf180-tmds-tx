@@ -10,12 +10,17 @@ A manifest is judged in two places, and both call :func:`read_manifest`:
 So a manifest the lint would reject for its own contents is refused while it
 is still private, and a run cannot publish a record that cites one.
 
+:func:`size_and_sha256` is the one streaming file read both use: the writer
+checks each entry's size and digest against its staged log, and the lint,
+through :func:`sha256_of`, that no stored object's bytes are also committed.
+
 The entry shape mirrors the ``klt artifact`` manifest (``schema_version`` 1);
 it is restated here so neither caller needs a klt install. Stdlib only.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -31,7 +36,41 @@ ENTRY_FIELD_SET = frozenset((*REQUIRED, *OPTIONAL))
 PRODUCER_FIELD_SET = frozenset(PRODUCER_FIELDS)
 URI_PREFIX = "artifact:"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-STORAGE_LOCATION_RE = re.compile(r"s3://|arn:aws:")
+#: Where bytes live, as opposed to a logical key: a bucket, a broker or
+#: endpoint URL, an AWS ARN. Spelled once, here; the Spot job envelope's
+#: ``spot_campaign.PUBLIC_SAFE_RE`` is this plus its own account-id rule. A
+#: scheme is case-insensitive, and the flag is scoped to the group so the
+#: pattern means the same inside a larger one.
+STORAGE_LOCATION = r"(?i:(?:s3|https?)://|arn:aws:)"
+STORAGE_LOCATION_RE = re.compile(STORAGE_LOCATION)
+#: One JSON string token. In text that parsed as JSON a ``"`` only opens or
+#: closes a string, so this finds every key and value the file spells.
+JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+#: Bytes read per update by :func:`size_and_sha256`; a log is hashed in chunks
+#: so a large one never has to be held in memory.
+HASH_CHUNK = 1 << 20
+
+
+def size_and_sha256(path: Path) -> tuple[int, str]:
+    """The byte count and SHA-256 of the file at ``path``, from one read.
+
+    The count is of the bytes hashed, not a separate ``stat``: for a file
+    rewritten between a ``stat`` and the hash, that would pair one version's
+    size with another's digest. Raises ``OSError`` for a file that cannot be
+    read.
+    """
+    size, digest = 0, hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(HASH_CHUNK), b""):
+            size += len(chunk)
+            digest.update(chunk)
+    return size, digest.hexdigest()
+
+
+def sha256_of(path: Path) -> str:
+    """The SHA-256 of the file at ``path``, as :func:`size_and_sha256` reads it."""
+    return size_and_sha256(path)[1]
 
 
 def entry_problems(entry) -> list[str]:
@@ -98,12 +137,28 @@ class ManifestRead(NamedTuple):
         ]
 
 
+def names_storage_location(text: str) -> bool:
+    """Whether any string in the JSON document ``text`` names a storage location.
+
+    Each string is searched as it decodes, so a location the file spells with
+    escapes (``s3:\\/\\/``, ``\\u00733://``) is still one. The strings come
+    from the text rather than the parsed value, which would have dropped a
+    key that a later duplicate shadows. ``text`` must already have parsed.
+    """
+    return any(
+        STORAGE_LOCATION_RE.search(json.loads(token))
+        for token in JSON_STRING_RE.findall(text)
+    )
+
+
 def read_manifest(path: Path) -> ManifestRead:
     """Read the manifest at ``path`` and check it, entry by entry.
 
-    Checks the file (readable UTF-8 JSON), its text (no bucket or ARN), its
-    schema and every entry (:func:`entry_problems`). Messages carry no path:
-    each caller says which manifest it read.
+    Checks the file (readable UTF-8 JSON), its strings (no bucket, URL or
+    ARN: :func:`names_storage_location`), its schema and every entry
+    (:func:`entry_problems`). The file is never rewritten: what the writer
+    publishes is the text ``klt`` left. Messages carry no path: each caller
+    says which manifest it read.
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -111,8 +166,8 @@ def read_manifest(path: Path) -> ManifestRead:
     except (OSError, ValueError) as exc:
         return ManifestRead([f"unreadable manifest: {exc}"], [])
     file_problems = []
-    if STORAGE_LOCATION_RE.search(text):
-        file_problems.append("names a storage location (s3:// or arn:aws:)")
+    if names_storage_location(text):
+        file_problems.append("names a storage location (s3://, http(s):// or arn:aws:)")
     if (
         not isinstance(manifest, dict)
         or manifest.get("schema_version") != SCHEMA_VERSION

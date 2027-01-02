@@ -28,9 +28,9 @@ retired (issue #865) and kept in git history (``signoff/README.md``, item 6).
 - **Sized.** ``n`` defaults to 200 per corner. With zero observed failures
   the 95 % Clopper-Pearson interval reaches the default +/-1 % half-width
   only at n >= 183, so 200 clears ``sample_size.verdict`` with margin.
-  ``derive`` requires exactly ``--n`` usable draws of every measurement, so
-  it takes the count ``write`` was given: ``write`` prints the ``derive``
-  command with its own ``--n``, and a manual run must pass the same one.
+  ``derive`` requires exactly ``--n`` usable draws of every measurement in
+  both campaigns. ``write`` prints the ``derive`` command with its own ``--n``,
+  and a manual run must pass the same count.
 - **A negative control that is itself a campaign.** ``klt yield-samples``
   derives the control from a second ``klt sim`` Monte Carlo report, never
   from a hand-edited one, so the control here is N samples of the seeded
@@ -261,8 +261,8 @@ def report_problems(yield_report: dict, n: int) -> list[str]:
     """Why ``yield_report`` would not grade ``met`` for item 6 -- empty when
     it would: exactly one result per requested measurement with the declared
     limits, every measurement sized ``sufficient``, its negative control
-    ``detected``, no errored or inconclusive draw, and its observed span
-    inside the row's limits."""
+    ``detected``, exactly ``n`` usable draws in each campaign with none errored
+    or inconclusive, and the nominal span inside the row's limits."""
     problems: list[str] = []
     if yield_report.get("status") not in ("pass", "reported"):
         problems.append(f"klt yield status {yield_report.get('status')!r}")
@@ -283,13 +283,16 @@ def report_problems(yield_report: dict, n: int) -> list[str]:
         sample_size = m.get("sample_size") or {}
         if sample_size.get("verdict") != "sufficient":
             problems.append(f"{name}: sample_size.verdict {sample_size.get('verdict')!r}")
-        if m.get("n") != n:
-            problems.append(f"{name}: {m.get('n')} usable samples, expected {n}")
-        if (m.get("errored") or 0) or (m.get("inconclusive") or 0):
-            problems.append(
-                f"{name}: {m.get('errored')} errored, {m.get('inconclusive')} inconclusive draws"
-            )
         control = m.get("negative_control") or {}
+        for label, draws in ((name, m), (f"{name}.negative_control", control)):
+            if not draws:
+                continue  # The verdict check below reports a missing control once.
+            if draws.get("n") != n:
+                problems.append(f"{label}: {draws.get('n')} usable samples, expected {n}")
+            errored = draws.get("errored") or 0
+            inconclusive = draws.get("inconclusive") or 0
+            if errored or inconclusive:
+                problems.append(f"{label}: {errored} errored, {inconclusive} inconclusive draws")
         if control.get("verdict") != "detected":
             problems.append(f"{name}: negative_control.verdict {control.get('verdict')!r}")
         dist = m.get("distribution") or {}

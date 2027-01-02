@@ -30,13 +30,12 @@ a shell rewrites an unquoted ``[``, ``*``, ``$`` or space in one.
 bench's contract (``harness.klt_envelope.grid_problems``: ``klt sim``'s own
 verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
-binding corner. It also holds the report to the bench's own inputs
-(``harness.klt_envelope.include_problems``, issue #2100): the DUT and the
-fragment must each appear in the include closure the run recorded
-(``environment.netlist_closure``) with the digest of the bench's file now,
-so a grid run while either file was different is not graded as the bench's.
-The problem names the record and the input. Only the files the bench selects
-are read. An envelope that fails ``verify`` is not cited. Without an
+binding corner. The report's ``environment.netlist_closure`` must record
+the current digests of the DUT and fragment the bench selects
+(``harness.klt_envelope.include_problems``, issue #2100). The saved request's
+``measurements`` must match the bench's current formulas, limits and row
+tags in order (``harness.klt_envelope.measurements_mismatch``, issue #2065).
+An envelope that fails ``verify`` is not cited. Without an
 ``ID``, ``verify`` reads the bench's item-5 citations from
 ``signoff/manifest.json``, each as the path the manifest names: a citation
 that is not a ``.json`` report is an error, never a pointer to the report
@@ -230,14 +229,17 @@ def _saved_analysis(tb, rate: float | None, request: dict, record_id: str) -> tu
     return kind, args
 
 
-def _print_rows(report: dict, tb) -> None:
+def _print_rows(report: dict, tb, definitions: list[dict]) -> None:
     """Per measurement the envelope grades: limits, worst case and its
-    binding corner, and the DR-0013 row it grades. A report saved before the
-    bench gained a measurement has no summary for it, so it gets no row."""
-    rollup = {m["name"]: m for m in report.get("measurements") or []}
+    binding corner, and the DR-0013 row it grades, in ``checks`` order.
+    ``definitions`` is the bench's measurement list, and the entries with
+    ``limits`` are the graded ones. A report saved before the bench gained a
+    measurement has no summary for it, so it gets no row."""
+    graded = {d["name"] for d in definitions if "limits" in d}
+    rollup = {m["name"]: m for m in report.get("measurements") or [] if m["name"] in graded}
     rows: dict[str, list[dict]] = {}
-    for name, check in tb.checks.items():
-        if klt_envelope.limits_of(check) is None or name not in rollup:
+    for name in tb.checks:
+        if name not in rollup:
             continue
         m = rollup[name]
         rows.setdefault(str(m.get("spec_row") or "-"), []).append(m)
@@ -254,10 +256,12 @@ def _print_rows(report: dict, tb) -> None:
             )
 
 
-def _read_report(tb, path: Path) -> tuple[float | None, dict, dict]:
-    """Print one report's summary and graded rows. Returns the rate of its
-    saved request, the report, and that request, decoded once for all
-    three of its readers here and in :func:`cmd_verify`."""
+def _read_report(
+    tb, path: Path, spec_rows: dict[str, str]
+) -> tuple[float | None, dict, list[str]]:
+    """Print one report's summary and graded rows. Return the rate, report
+    and any problems with the saved process corners and measurements.
+    All checks share the request decoded here."""
     report = json.loads(path.read_text())
     engine = format_engine_version(engine_version_from_report(report)) or "ngspice version unreported"
     host = (report.get("environment") or {}).get("engine_host")
@@ -281,14 +285,23 @@ def _read_report(tb, path: Path) -> tuple[float | None, dict, dict]:
         f" {engine} {location},"
         f" worker PDK {', '.join(stamps) or 'unreported'}"
     )
-    # A failed whole-grid run still needs its grid diagnostics, even if
-    # the request lacks an analysis. Every slice displays its saved window.
+    # A failed whole-grid run still needs its rows and grid diagnostics,
+    # even if the request lacks an analysis.
     if rate is not None or report.get("status") == "pass":
         analysis = _saved_analysis(tb, rate, request, path.stem)
-        if rate is not None:
-            print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
-    _print_rows(report, tb)
-    return rate, report, request
+    else:
+        analysis = klt_envelope.analysis_for(tb, rate)
+    if rate is not None:
+        print(f"rate slice {rate:g} Mbps/lane; analysis {analysis}")
+    # Use the same analysis kind for the measurement cards as `write`.
+    definitions = klt_envelope.envelope_measurements(tb, analysis[0], spec_rows)
+    _print_rows(report, tb, definitions)
+
+    problems = klt_envelope.process_problems(request, tb, path.stem)
+    mismatch = klt_envelope.measurements_mismatch(request.get("measurements"), definitions)
+    if mismatch:
+        problems.append(f"{path.stem}: the saved request's measurements are not the bench's: {mismatch}")
+    return rate, report, problems
 
 
 def cited_reports(manifest: dict, slug: str) -> list[Path]:
@@ -310,34 +323,25 @@ def cited_reports(manifest: dict, slug: str) -> list[Path]:
 
 
 def cmd_verify(slug: str, record_ids: list[str]) -> int:
-    """Grade the bench's reports, by record ID or by citation. Each report
-    must show that its run read the bench's DUT and fragment
-    (``klt_envelope.include_problems``) and the set must pass the grid
-    check. Both kinds of problem are listed together, after the per-report
-    summaries, so an incomplete run keeps its receipts and diagnostics. A
-    set that passes the grid check is also held to its saved requests
-    (``klt_envelope.process_problems``)."""
+    """Grade the bench's reports together, by record ID or by citation.
+    List input file problems alongside grid failures. If the grid passes,
+    report any process or measurement problems in the saved requests."""
     tb = load_testbench(SIM_DIR / slug)
     if record_ids:
         paths = [_envelopes_dir(tb) / f"{record_id}{REPORT_SUFFIX}" for record_id in record_ids]
     else:
         manifest = json.loads((REPO_ROOT / MANIFEST).read_text())
         paths = [REPO_ROOT / path for path in cited_reports(manifest, slug)]
-    reports, unsent = [], []
-    for path in paths:
-        rate, report, request = _read_report(tb, path)
-        reports.append((rate, report))
-        unsent += klt_envelope.process_problems(request, tb, path.stem)
-    # One read of each file the bench selects, whatever the number of reports.
+    # Read the bench's row tags and input files once across all rate slices.
+    spec_rows = spec_row_tags(tb)
     includes = tb.direct_includes()
-    problems = [
-        problem
-        for path, (_rate, report) in zip(paths, reports)
-        for problem in klt_envelope.include_problems(path.stem, report, includes)
-    ]
-    # A failing grid keeps its own diagnostics. One that would pass is held
-    # to the model sections its request sent under each process name.
-    problems += klt_envelope.grid_problems(reports, tb) or unsent
+    reports, problems, request_problems = [], [], []
+    for path in paths:
+        rate, report, issues = _read_report(tb, path, spec_rows)
+        reports.append((rate, report))
+        problems.extend(klt_envelope.include_problems(path.stem, report, includes))
+        request_problems.extend(issues)
+    problems.extend(klt_envelope.grid_problems(reports, tb) or request_problems)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:

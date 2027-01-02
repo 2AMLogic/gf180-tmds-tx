@@ -65,7 +65,8 @@ def render(slack: float, r2r_slack: float, startpoint: str, endpoint: str) -> st
                 r.setup_startpoint, r.setup_endpoint = startpoint, endpoint
             results.append(r)
     return sta.render_record(
-        fixture.RID, fixture.WHEN, fixture.PDK, "v0", results, 1000, 10, 5, [], False, "0123456789"
+        fixture.RID, fixture.WHEN, fixture.PDK, "v0", results, 1000, 10, 5, [], False,
+        "0123456789", fixture.INPUT_SHA256,
     )
 
 

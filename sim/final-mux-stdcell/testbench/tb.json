@@ -42,6 +42,7 @@
     "gate": "v(gpad)",
     "ui": "v(tui)",
     "slots": 26,
+    "check_slots": true,
     "signals": {
       "c0": "v(vd_c0)",
       "c1": "v(vd_c1)",
@@ -50,20 +51,7 @@
     }
   },
   "checks": {
-    "xn_c0": {
-      "max": 26,
-      "description": "Measurement integrity, not a design limit: the shortest-pulse figure walks 26 crossings, so a copy with more has crossings it did not see."
-    },
-    "xn_c1": {
-      "max": 26,
-      "description": "Measurement integrity, not a design limit: the shortest-pulse figure walks 26 crossings, so a copy with more has crossings it did not see."
-    },
-    "xn_c2": {
-      "max": 26,
-      "description": "Measurement integrity, not a design limit: the shortest-pulse figure walks 26 crossings, so a copy with more has crossings it did not see."
-    },
     "xn_se": {
-      "max": 26,
       "min": 13,
       "description": "Negative control, not a design limit: with both data bits launched on the rising edge the 1 pF pad differential must show more crossings than the ideal 12 (sim/serializer-output-phase saw 22 at one corner). A bench that cannot see the defect fails here."
     }

@@ -254,6 +254,40 @@ class CliCoverageCheckTests(unittest.TestCase):
         self.assertFalse(run["preflighted"])
         self.assertIsNone(run["record"])
 
+    def test_a_subset_needs_nonblank_text_before_evidence_preflight(self):
+        for manifest_reason, extra in (
+            ("", ("--subset-reason", "   ")),
+            (" \t\n", ()),
+            (True, ()),
+            (self.REASON, ("--subset-reason", "   ")),
+        ):
+            tb = options_testbench(self, subset_reason=manifest_reason)
+            for backend in ("local", "batch"):
+                with self.subTest(backend=backend, manifest=manifest_reason, extra=extra):
+                    run = self._cli(tb, "--backend", backend, "--corners", "tt", *extra)
+                    self.assertEqual(run["code"], cli_mod.EXIT_ENVIRONMENT)
+                    self.assertIn("process: missing MOS corners ff, ss, fs, sf", run["err"])
+                    self.assertIn("--subset-reason", run["err"])
+                    self.assertIsNone(run["record"])
+                    for step in ("preflighted", "dispatched", "stored", "snapshotted", "written"):
+                        self.assertFalse(run[step], step)
+
+    def test_a_subset_records_the_selected_reason_verbatim(self):
+        padded = "  checking the typical corner  "
+        for manifest_reason, extra in (
+            (padded, ()),
+            (self.REASON, ("--subset-reason", padded)),
+            (True, ("--subset-reason", padded)),
+        ):
+            tb = options_testbench(self, subset_reason=manifest_reason)
+            for backend in ("local", "batch"):
+                with self.subTest(backend=backend, manifest=manifest_reason, extra=extra):
+                    run = self._cli(tb, "--backend", backend, "--corners", "tt", *extra)
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    self.assertTrue(run["written"])
+                    lines = report_mod._corner_matrix_lines(run["record"])
+                    self.assertIn("  - Justification: " + padded, lines)
+
     def test_a_no_write_subset_runs_without_a_reason_and_stores_nothing(self):
         tb = transient_testbench(self)
         run = self._cli(tb, "--corners", "tt", "--temps", "27", "--no-write")
@@ -887,16 +921,33 @@ class CliStoredManifestTests(unittest.TestCase):
         )
 
     def test_a_malformed_put_success_exits_3_and_publishes_nothing(self):
-        for edit, problem in (
+        for fault, value, problem in (
             (
-                {"uri": "artifact:evidence/o__r/" + "0" * 64},
+                "bad-entry",
+                json.dumps({"uri": "artifact:evidence/o__r/" + "0" * 64}),
                 "entries[0]: uri key does not end in the entry's sha256",
             ),
-            ({"size": None}, "entries[0]: missing size"),
+            ("bad-entry", json.dumps({"size": None}), "entries[0]: missing size"),
+            # Issue #2118: a well-formed entry that is not about the staged log.
+            ("bad-entry", json.dumps({"size": 1}), "reports size 1 and sha256"),
+            (
+                "bad-entry",
+                json.dumps(
+                    {"sha256": "0" * 64, "uri": "artifact:evidence/o__r/" + "0" * 64}
+                ),
+                "and sha256 000000000000... but the staged log",
+            ),
+            # Issue #2138: the key ends in the right digest and names the broker.
+            (
+                "uri-prefix",
+                "artifact:https://broker.example.invalid/objects/",
+                "names a storage location (s3://, http(s):// or arn:aws:)",
+            ),
         ):
             with self.subTest(problem=problem):
-                fake_klt_fault(self.klt, "bad-entry", json.dumps(edit))
+                fake_klt_fault(self.klt, fault, value)
                 code, out, err = self.cli()
+                fake_klt_fault(self.klt, fault, None)
                 self.assertEqual(code, cli_mod.EXIT_ENVIRONMENT, out + err)
                 self.assertIn("error: evidence not recorded: ", err)
                 self.assertIn(problem, err)
@@ -904,6 +955,10 @@ class CliStoredManifestTests(unittest.TestCase):
                 self.assertEqual(self.published(), [])
                 staged = [log.name for log in (self.root / "stage").rglob("*.log")]
                 self.assertEqual(staged, ["tt_27c_3.30v.log"])
+        # A refusal leaves nothing in the next run's way.
+        code, out, err = self.cli()
+        self.assertEqual(code, cli_mod.EXIT_OK, out + err)
+        self.assertEqual(len(self.published()), 3)
 
     def test_a_well_formed_put_publishes_the_manifest_snapshot_and_record(self):
         code, out, err = self.cli()
