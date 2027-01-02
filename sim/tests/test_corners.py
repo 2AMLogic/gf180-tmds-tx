@@ -764,6 +764,30 @@ class SavedRequestProcessTests(unittest.TestCase):
         request["corners"].update(temperature_c=[27.0], params={"vdd_val": [3.3]})
         self.assertEqual(corners_mod.saved_request_processes(request), ["tt", "ss"])
 
+    def test_empty_exclusions_and_top_level_options_leave_the_grid_intact(self):
+        for exclude in ([], None):
+            with self.subTest(exclude=exclude):
+                request = self.request(["tt"], exclude=exclude, options={"timeout_s": 60})
+                request["corners"]["temperature_param"] = "temp_c"
+                self.assertEqual(corners_mod.saved_request_processes(request), ["tt"])
+
+    def test_other_ways_to_select_or_expand_points_are_refused(self):
+        for field, value in (
+            ("_regrade", {"select_corner_ids": ["tt/novdd/27C"]}),
+            ("monte_carlo", {"n": 2, "seed": 1, "vary": "process"}),
+        ):
+            with self.subTest(field=field):
+                self.assertIn(field, str(self.refusal(self.request(["tt"], **{field: value}))))
+        for key, value in (
+            ("units", [{"process": "tt"}]),
+            ("supply_v", {"vavcc": [3.0, 3.3]}),
+            ("variants", [{"name": "low", "sources": {"vavcc": 3.0}}]),
+        ):
+            with self.subTest(key=key):
+                request = self.request(["tt"])
+                request["corners"][key] = value
+                self.assertIn(f"corners.{key}", str(self.refusal(request)))
+
     def test_only_null_explicit_points_leave_the_declared_axis_in_effect(self):
         """``klt sim`` runs the worker points whenever the field is non-null,
         an empty list included, so every such value is an override."""

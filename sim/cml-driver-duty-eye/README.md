@@ -118,6 +118,9 @@ nominal runs send `tt` alone, but each under its own bundle. Only `verify`
 requires all five. Both commands require a nonempty list of distinct
 finite temperatures. The comparator accepts a single nominal temperature
 such as 27 °C, while `verify` requires every temperature in the bench grid.
+Declare a subset directly in the process, temperature and parameter lists.
+Both commands reject `exclude` rules and extra axes such as a
+`corners.options` sweep.
 
 All `corners.params` columns must have the same length. Each combination
 of supply, rate and duty must be unique, and every rate must be 270 Mbps.

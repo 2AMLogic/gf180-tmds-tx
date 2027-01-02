@@ -48,9 +48,9 @@ the analysis the bench resolves now. For a sliced bench, ``verify`` checks
 and displays the analysis for each rate. A mismatch names both analyses.
 Each saved request must also send every process corner once with its
 model sections in order, every temperature once, and exactly the bench's
-aligned parameter rows for that grid or rate slice. A non-null
-``_explicit_points`` would replace
-that grid, so ``harness.klt_envelope.process_problems`` rejects it.
+aligned parameter rows for that grid or rate slice. The shared request
+reader rejects overrides, exclusions and extra sweep axes that change
+the product of those coordinates.
 """
 
 from __future__ import annotations

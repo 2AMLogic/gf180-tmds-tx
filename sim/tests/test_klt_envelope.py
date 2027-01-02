@@ -3957,6 +3957,31 @@ class VerifySavedProcessTests(unittest.TestCase):
                 for coordinate in ("-40", "125", "vdd_val=2.97", "rate_val=742.5"):
                     self.assertIn(coordinate, problems)
 
+    def test_exclusions_and_extra_axes_fail_by_record_in_both_modes(self):
+        # Leave all three declared axes intact. On the 90-point eye grid
+        # these exclusions leave five points and the option sweep makes 180.
+        exclude = [
+            {"temperature_c": -40}, {"temperature_c": 125},
+            {"params": {"rate_val": 742.5}},
+            {"params": {"vdd_val": 2.97}}, {"params": {"vdd_val": 3.63}},
+        ]
+        for slug in ("cml-driver-eye", self.MASK):
+            path = self.requests[slug][-1]
+            request = json.loads(path.read_text())
+            swept = {**request["corners"], "options": {"reltol": [1e-6, 1e-5]}}
+            for mode, ids in self.modes(slug):
+                summary = self.passing(slug, ids)
+                for field, saved in (
+                    ("exclude", {**request, "exclude": exclude}),
+                    ("corners.options", {**request, "corners": swept}),
+                ):
+                    with self.subTest(bench=slug, mode=mode, field=field):
+                        code, out, err = self.verify(slug, ids, {path: saved})
+                        self.assertEqual((code, err), (1, ""))
+                        self.assertTrue(out.startswith(summary + f"PROBLEM: {self.record_id(path)}: "), out)
+                        self.assertIn(field, out.removeprefix(summary))
+                        self.assertTrue(out.endswith(self.FAIL.format(1)), out)
+
     def test_slice_reports_missing_and_unexpected_coordinates_in_both_modes(self):
         path = self.requests[self.MASK][-1]
         for axis, replacement, differences in (

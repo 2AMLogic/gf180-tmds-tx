@@ -203,41 +203,37 @@ def request_corners(processes: object) -> list[Corner]:
 
 
 def saved_request_processes(request: object) -> list[str]:
-    """The process name of each corner a saved ``klt sim`` request runs, in
-    request order, once the request is shown to send that corner's models.
+    """Read process names in order after checking the saved envelope grid.
 
-    A report carries a process name per corner and none of the sections, so
-    whoever maps a report onto its saved request -- ``sim/run_envelope.py
-    verify`` (``klt_envelope.process_problems``, issue #2107) and the duty
-    bench's ``compare_realmux.py`` (issue #2184) -- reads the names here and
-    not from the entries' ``name`` keys. Two things can put other models
-    behind a name, and each is refused as :class:`RequestCornerError`:
+    Both ``verify`` and the duty comparator cross process, temperature and
+    aligned parameter rows. Refuse fields that let ``klt sim`` replace,
+    filter or expand that product. The writer's ``temperature_param`` binds
+    the current temperature to a deck parameter without adding an axis.
 
-    - a non-null ``_explicit_points``. ``klt sim`` then runs those worker
-      points, each with its own ``process_sections``, in place of the grid
-      ``corners`` declares, so nothing read from ``corners.process`` says
-      which models ran. Only ``None`` (or no key) leaves the declared axis
-      in effect: an empty list is an override too.
-    - a ``corners.process`` that :func:`request_corners` refuses. A request
-      with no ``corners`` object, or none with a ``process`` list, is read
-      as ``corners.process`` being ``None``.
-
-    The message says what "the saved request" does and not which one, so a
-    caller reading several prefixes the record it read.
-
-    A name sent twice is returned twice and one never sent is absent. Which
-    corners a request owes stays with its caller: the verifier counts them
-    against the bench's whole process axis, while a comparison over a
-    nominal run's single corner takes the subset as sent.
+    A report gives only the process names. Check their model sections here
+    and leave the counts to the caller, since a nominal duty run can send
+    just one corner. The verifier prefixes errors with the record ID.
     """
-    if isinstance(request, dict) and request.get("_explicit_points") is not None:
+    if not isinstance(request, dict):
+        request = {}
+    if request.get("_explicit_points") is not None:
         raise RequestCornerError(
             "the saved request overrides corners.process with _explicit_points"
         )
-    block = request.get("corners") if isinstance(request, dict) else None
-    processes = block.get("process") if isinstance(block, dict) else None
+    if request.get("exclude") not in (None, []):
+        raise RequestCornerError("the saved request's exclude list must be empty")
+    for field in ("_regrade", "monte_carlo"):
+        if request.get(field) is not None:
+            raise RequestCornerError(f"the saved request changes the grid with {field}")
+
+    block = request.get("corners")
+    if not isinstance(block, dict):
+        block = {}
+    for field in block:
+        if field not in ("process", "temperature_c", "params", "temperature_param"):
+            raise RequestCornerError(f"the saved request has unsupported grid field corners.{field}")
     try:
-        sent = request_corners(processes)
+        sent = request_corners(block.get("process"))
     except RequestCornerError as exc:
         raise RequestCornerError(f"the saved request's {exc}") from exc
     return [corner.name for corner in sent]

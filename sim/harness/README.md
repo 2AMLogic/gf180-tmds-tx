@@ -284,7 +284,12 @@ minting a record:
   `corners.saved_request_processes` applies that check to a saved request
   and rejects a non-null `_explicit_points`, because `klt sim` then uses
   the worker points' own `process_sections` in place of the declared grid.
-  It returns the process names in request order to its two readers.
+  Both readers expect the product of process, temperature and aligned
+  parameter rows. The shared reader rejects nonempty `exclude` rules,
+  `_regrade` selections, Monte Carlo sampling and extra axes such as
+  `corners.options`. The writer's top-level `options` and the
+  `corners.temperature_param` binding leave that product intact.
+
   `klt_envelope.process_problems` checks each saved request against the
   same grid as its report (#2224). Every process, temperature and aligned
   parameter row must occur once. Rows include any extra sweeps such as

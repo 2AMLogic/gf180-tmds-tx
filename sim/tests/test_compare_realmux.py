@@ -1145,6 +1145,21 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 self.assertIn(f"request declares {points} points", out)
                 self.assertNotIn("PROBLEM", out)
 
+    def test_grid_modifiers_stop_the_comparison_before_either_table(self):
+        # The unchanged report covers 180 points. Excluding 125 C leaves
+        # 120, and sweeping two solver tolerances would require 360.
+        swept = {**self.request["corners"], "options": {"reltol": [1e-6, 1e-5]}}
+        for field, saved in (
+            ("exclude", {**self.request, "exclude": [{"temperature_c": 125}]}),
+            ("corners.options", {**self.request, "corners": swept}),
+        ):
+            with self.subTest(field=field), mock.patch.object(
+                klt, "read_saved_pair", return_value=(self.report, saved)
+            ):
+                code, out, err = _run(FULL_GRID_ID)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(field, err)
+
     def test_both_readers_reject_repeated_or_invalid_temperatures_before_expansion(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
         grid = klt.resolve_envelope_grid(tb)
