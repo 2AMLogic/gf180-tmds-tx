@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 
-from cocotb_tools.runner import get_results, get_runner
+from cocotb_tools.runner import get_runner
 
 #: Repository root: this module lives at `<repo>/verification/_bench_runner.py`,
 #: and the runners print DUT paths relative to it.
@@ -85,9 +85,21 @@ def run_icarus(
         test_dir=bench_dir,
         extra_env=extra_env or {},
     )
-    num_tests, num_failed = get_results(results_xml)
-    # get_results counts a skipped or filtered-out test as one that passed.
-    skipped = sum(1 for _ in ElementTree.parse(results_xml).iter("skipped"))
+    # Match cocotb_tools.check_results.get_results (2.0.1), but count skips
+    # from the same tree. Recheck these rules when updating requirements.txt.
+    if not results_xml.is_file():
+        raise RuntimeError(
+            f"ERROR: Simulation terminated abnormally. Results file {results_xml} not found."
+        )
+
+    tree = ElementTree.parse(results_xml)
+    num_tests = num_failed = 0
+    for suite in tree.iter("testsuite"):
+        for case in suite.iter("testcase"):
+            num_tests += 1
+            num_failed += sum(1 for _ in case.iter("failure"))
+
+    skipped = sum(1 for _ in tree.iter("skipped"))
     if skipped:
         raise SystemExit(
             f"ERROR: {skipped} of {num_tests} tests did not run in {build_subdir!r} "
