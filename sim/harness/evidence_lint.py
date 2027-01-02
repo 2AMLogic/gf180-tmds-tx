@@ -496,12 +496,11 @@ def _in_git_checkout(root: Path) -> bool:
 
 
 def list_evidence_paths(root: Path) -> tuple[list, str]:
-    """Repo-relative evidence paths, plus a one-word description of the source.
+    """Return repo-relative evidence paths and a description of their source.
 
-    Everything under ``sim/`` plus the flat ``manifests/artifacts/`` manifests
-    the records there cite. Tracked files only (``git ls-files``, same
-    exclusions as ``collect()`` in ``.github/scripts/lint.sh``). Only manifests
-    need index metadata, since a name alone can be a link or a placeholder.
+    In a git checkout, list all tracked paths under ``sim/``, then tracked
+    ``*.manifest.json`` files directly under ``manifests/artifacts/``. Only
+    manifests need index metadata to rule out symlinks and placeholders.
     If either listing fails in a checkout, raise ``EvidenceListingError``.
     The files on disk there may be untracked.
 
@@ -510,7 +509,7 @@ def list_evidence_paths(root: Path) -> tuple[list, str]:
     they print, so the walk is not sorted here.
     """
     try:
-        paths = tracked_files(root, "sim", ":!:.loom/**", ":!:.claude/**")
+        paths = tracked_files(root, "sim")
         paths.extend(tracked_files(root, f":(glob){MANIFEST_GLOB}", require_content=True))
         return paths, "tracked files"
     except (OSError, subprocess.CalledProcessError) as exc:
