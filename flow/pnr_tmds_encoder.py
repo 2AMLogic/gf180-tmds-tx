@@ -718,6 +718,7 @@ def main() -> int:
         "record claims a merged GDS, so none is written)",
     )
     args = parser.parse_args()
+    write_record = not (args.no_record or args.skip_gds)
 
     try:
         pdk = find_pdk()
@@ -760,7 +761,8 @@ def main() -> int:
     except PnrError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    def_sha256 = synth.sha256(run_def)
+    if write_record:
+        def_sha256 = synth.sha256(run_def)
     publish_def(run_def)
 
     metrics = parse_utilization(log_text)
@@ -778,7 +780,7 @@ def main() -> int:
         return 1
     print(f"OK: merged GDS written to {FINAL_GDS} (see {gds_log})")
 
-    if not args.no_record:
+    if write_record:
         status = synth.write_flow_record(
             rid,
             lambda sha, dirty: render_record(

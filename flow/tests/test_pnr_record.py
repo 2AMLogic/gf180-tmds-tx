@@ -224,28 +224,47 @@ class SkipGdsRecordTest(unittest.TestCase):
     def records_written(self) -> list[Path]:
         return sorted(self.records.glob("*.md")) if self.records.is_dir() else []
 
-    def test_skip_gds_alone_runs_pnr_and_leaves_no_record(self):
-        code, _out, err = self.drive("--skip-gds")
+    def assert_published_without_record(self, *argv):
+        with mock.patch.object(synth, "sha256", wraps=synth.sha256) as digest:
+            code, _out, err = self.drive(*argv)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(self.launch.call_count, 1)
-        self.merge.assert_not_called()
+        self.launch.assert_called_once()
+        self.assertEqual(self.final_def.read_text(), "new routed DEF")
+        digest.assert_not_called()
         self.assertEqual(self.records_written(), [])
+
+    def test_no_record_alone_still_merges_the_gds(self):
+        self.assert_published_without_record("--no-record")
+        self.merge.assert_called_once()
+
+    def test_skip_gds_alone_runs_pnr_and_leaves_no_record(self):
+        self.assert_published_without_record("--skip-gds")
+        self.merge.assert_not_called()
 
     def test_skip_gds_alone_says_that_no_record_was_written(self):
         _code, out, _err = self.drive("--skip-gds")
         self.assertIn("no evidence record written", out)
 
     def test_skip_gds_with_no_record_leaves_no_record(self):
-        code, _out, err = self.drive("--skip-gds", "--no-record")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(self.launch.call_count, 1)
-        self.assertEqual(self.records_written(), [])
+        self.assert_published_without_record("--skip-gds", "--no-record")
+        self.merge.assert_not_called()
 
     def test_full_run_merges_the_gds_and_mints_the_record_that_claims_it(self):
-        code, _out, err = self.drive()
+        sha256 = synth.sha256
+
+        def hash_before_publication(path):
+            self.assertFalse(self.final_def.exists())
+            return sha256(path)
+
+        with mock.patch.object(synth, "sha256", side_effect=hash_before_publication) as digest:
+            code, _out, err = self.drive()
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(self.launch.call_count, 1)
-        self.assertEqual(self.merge.call_count, 1)
+        self.launch.assert_called_once()
+        run_def = tcl_path(self.launch.call_args.args[0], "write_def")
+        self.assertNotEqual(run_def, self.final_def)
+        digest.assert_called_once_with(run_def)
+        self.assertEqual(self.final_def.read_text(), "new routed DEF")
+        self.merge.assert_called_once()
         (record,) = self.records_written()
         self.assertEqual(record.name, f"{RID}.md")
         text = prose(record.read_text())
