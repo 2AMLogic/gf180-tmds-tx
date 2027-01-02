@@ -334,6 +334,16 @@ class CheckerTests(unittest.TestCase):
         ).problems
         self.assertTrue(any("also committed at elsewhere/copy.log" in p for p in problems), problems)
 
+    def test_trailing_newline_in_digest_cannot_hide_a_committed_copy(self):
+        """The URI still matches the digest, but the extra newline would
+        make the lookup miss the tracked log's computed digest (#2202)."""
+        rel = "manifests/artifacts/x.manifest.json"
+        receipt = entry(sha256=SHA + "\n", uri=entry()["uri"] + "\n")
+        self.stage({rel: self.manifest(receipt), "elsewhere/copy.log": PAYLOAD})
+        lines, status, _ = self.cli()
+        self.assertIn(f"{rel}: entries[0]: sha256 must be 64 lowercase hex digits", lines)
+        self.assertEqual(status, 1)
+
     def assert_copies_in_git_order(self, *paths: str) -> None:
         manifest = "manifests/artifacts/x.manifest.json"
         copies = dict.fromkeys(reversed(paths), PAYLOAD)

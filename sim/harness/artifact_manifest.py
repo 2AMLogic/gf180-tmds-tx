@@ -37,7 +37,6 @@ PRODUCER_FIELDS = (*PRODUCER_TEXT_FIELDS, "commit")
 ENTRY_FIELD_SET = frozenset((*REQUIRED, *OPTIONAL))
 PRODUCER_FIELD_SET = frozenset(PRODUCER_FIELDS)
 URI_PREFIX = "artifact:"
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: Where bytes live, as opposed to a logical key: a bucket, a broker or
 #: endpoint URL, an AWS ARN. Spelled once, here; the Spot job envelope's
 #: ``spot_campaign.PUBLIC_SAFE_RE`` is this plus its own account-id rule. A
@@ -87,7 +86,7 @@ def entry_problems(entry) -> list[str]:
     if extra:
         problems.append(f"unknown field(s) {', '.join(extra)}")
     sha256 = entry.get("sha256")
-    if not isinstance(sha256, str) or not SHA256_RE.match(sha256):
+    if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         problems.append("sha256 must be 64 lowercase hex digits")
     size = entry.get("size")
     if not isinstance(size, int) or isinstance(size, bool) or size < 1:
