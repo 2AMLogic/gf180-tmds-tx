@@ -277,11 +277,16 @@ ORFS_LAYER_MAP = ORFS_GF180_PLATFORM / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_ed
 
 _DATABASE_MICRONS_RE = re.compile(r"DATABASE\s+MICRONS\s+(\d+)")
 _LYT_DBU_RE = re.compile(r"<dbu>[^<]*</dbu>")
-_NETLIST_INSTANCE_RE = re.compile(rf"^\s*({STD_CELL_LIB}__\S+)\s+(\S+)\s*\(", re.MULTILINE)
+# A cell type, then an instance name (or the `#` of a parameter override), then
+# `(`. Not anchored to a line or statement start, since a declaration can follow
+# a `;`, an attribute or a `begin`. A module header has no name before its `(`.
+_NETLIST_INSTANCE_RE = re.compile(
+    rf"\b({STD_CELL_LIB}__\w+)\b\s*(\\\S+|#|[A-Za-z_][^\s(]*)\s*\("
+)
 # A comment, or a token that may legally contain comment markers (a string or
 # an escaped identifier), which has to be matched so it is skipped over.
 _COMMENT_OR_OPAQUE_RE = re.compile(
-    r'(?P<comment>//[^\n]*|/\*.*?\*/)|"(?:\\.|[^"\\\n])*"|\\\S+', re.DOTALL
+    r'(?P<comment>//[^\n]*|/\*.*?\*/)|(?P<string>"(?:\\.|[^"\\\n])*")|\\\S+', re.DOTALL
 )
 
 
@@ -292,9 +297,12 @@ class PnrError(RuntimeError):
 def instance_declarations(text: str) -> list[tuple[str, str]]:
     """Return each standard-cell (cell type, instance name) pair in source order.
 
-    Comments count as whitespace, as they do to a Verilog compiler.
+    Comments count as whitespace, as they do to a Verilog compiler, and string
+    contents are never declarations.
     """
-    text = _COMMENT_OR_OPAQUE_RE.sub(lambda m: " " if m["comment"] else m[0], text)
+    text = _COMMENT_OR_OPAQUE_RE.sub(
+        lambda m: " " if m["comment"] else '""' if m["string"] else m[0], text
+    )
     return _NETLIST_INSTANCE_RE.findall(text)
 
 

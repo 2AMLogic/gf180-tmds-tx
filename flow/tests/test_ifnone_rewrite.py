@@ -98,6 +98,40 @@ class CellSelectionTests(unittest.TestCase):
                 inv_body=f"  {PREFIX}absent_func /* gate */ inv_inst ();\n",
             )
 
+    def test_declaration_need_not_start_its_line(self) -> None:
+        top = f"module top ();\n {PREFIX}inv_1 u0 ();\nendmodule\n"
+        for lead in (
+            f"{PREFIX}inv_func u1 (); ",
+            f"{PREFIX}inv_func u1 ();",
+            '(* keep = "true" *) ',
+            "(* keep *)",
+            "generate if (1) begin ",
+            f"/* {PREFIX}absent_2 spare (); */ ",
+        ):
+            with self.subTest(lead=lead, model="present"):
+                out = self.filtered(top, inv_body=f"  {lead}{PREFIX}buf_1 u2 ();\n")
+                self.assertIn(f"module {PREFIX}buf_1 ", out)
+            with self.subTest(lead=lead, model="absent"):
+                with self.assertRaisesRegex(
+                    gl.GateLevelSimError, "no vendor-library block found.*ABSENT_1_V"
+                ):
+                    self.filtered(top, inv_body=f"  {lead}{PREFIX}absent_1 u2 ();\n")
+
+    def test_text_that_only_resembles_a_declaration_is_ignored(self) -> None:
+        for text in (
+            f"wire a; // {PREFIX}absent_1 spare ();",
+            f"wire a; /* {PREFIX}absent_1 spare (); */",
+            f'(* src = "{PREFIX}absent_1 spare ();" *) wire a;',
+            f"endmodule module {PREFIX}absent_1 ((* keep *) input a);",
+        ):
+            with self.subTest(text=text):
+                out = self.filtered(
+                    f"module top ();\n {PREFIX}inv_1 u0 ();\nendmodule\n",
+                    inv_body=f"  {text}\n  {PREFIX}inv_func u1 ();\n",
+                )
+                self.assertIn(f"module {PREFIX}inv_func ", out)
+                self.assertNotIn(f"module {PREFIX}buf_1 ", out)
+
     def test_one_guard_can_reuse_an_instance_name_in_two_modules(self) -> None:
         blocks = {
             gl.guard_for(PREFIX + "wrapper"): (
