@@ -43,11 +43,12 @@ from flow import gen_pnr_netlist as gen_pnr  # noqa: E402
 from flow import synth_tmds_encoder as synth  # noqa: E402
 from flow import synth_tmds_serializer as serializer  # noqa: E402
 
-# A run whose saved scripts make the committed synthesized netlist.
-SYNTH_RECORD = "20261225-195811-e08c592b"
+# A run whose saved scripts make the committed synthesized netlist, apart
+# from its first line: that names the Yosys build, and this run's was 0.67.
+SYNTH_RECORD = "20270101-204215-57f799c2"
 
-# The same for the serializer netlist.
-SERIALIZER_RECORD = "20261225-214606-0eea7190"
+# A run whose saved scripts make the committed serializer netlist.
+SERIALIZER_RECORD = "20270101-204304-aaa144ce"
 
 # The liberty corners the synthesis drivers look up.
 SYNTH_CORNERS = ("tt_025C_3v30", "ss_125C_3v00")
@@ -245,9 +246,12 @@ class NetlistRecipeTest(unittest.TestCase):
     def test_synthesis_keeps_the_previous_netlist_if_log_checks_fail(self) -> None:
         def yosys(args, log_path):
             yosys_output(args).write_text(f"  {synth.CELL_PREFIX}inv_1 u1 (\n  );\n")
-            return 0, "Warning: unexpected\n"
+            return 0, log
 
-        for driver, reason in ((synth, "unexplained synthesis warning"), (serializer, "no chip area")):
+        for driver, log, reason in (
+            (synth, "Warning: unexpected\n", "unexplained synthesis warning"),
+            (serializer, "", "no chip area"),
+        ):
             with (
                 self.subTest(top=driver.TOP),
                 self.synthesis(driver) as (saved, _log),

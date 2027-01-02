@@ -14,7 +14,7 @@ Synthesis and place-and-route recipes (Yosys, OpenROAD) driven through `klt`.
 - `synth_tmds_serializer.py` -- Yosys synthesis of `rtl/tmds_serializer.v`
   alone, on the encoder's library and recipe, for 480p. Writes
   `tmds_serializer/netlist/`, `reports/` and an append-only record
-  (`tmds_serializer/records/20261225-214606-0eea7190.md`).
+  (`tmds_serializer/records/20270101-204304-aaa144ce.md`).
 - `sta_tmds_serializer.py` -- pre-layout OpenSTA of that netlist at the five
   3.3 V corners: `clk_half` paths at three duties, the divider in the
   `clk_bit` domain, both pixel-domain transfers, reset recovery/removal and a
@@ -146,11 +146,22 @@ analog side. `source sim/env.sh` before running this script works too.
 
 Exit status is non-zero (with an explanatory stderr message) if: the PDK
 can't be found, the pinned standard-cell liberty file is missing from it,
-Yosys itself fails, or the written netlist contains any cell instance that
+Yosys itself fails, the written netlist contains any cell instance that
 is not a `gf180mcu_fd_sc_mcu9t5v0__*` standard cell (an "unmapped cell" --
 checked by re-parsing the written netlist, not merely assumed; see the
-module docstring's "no unmapped cells" section). A clean run reports the
+module docstring's "no unmapped cells" section), or the Yosys log has a
+warning the driver has no explanation for. A clean run reports the
 total cell count and writes the evidence record described below.
+
+A net with no driver makes Yosys fail, in this driver and in
+`synth_tmds_serializer.py` (issue #2047). The recipe runs `check -assert`
+twice: before mapping, because ABC ties such a net to 0 and hides it from any
+later check, and again on the mapped netlist. The cell library is read just
+before the second one so that it knows which cell pins are outputs. The saved
+log names the net, except that a `yowasp-yosys` log can end before the second
+check: if that build exits 1 with no error in the log, run native Yosys to see
+the net. The log check also refuses both tools' warnings about such a net. Do
+not add either one to `_KNOWN_WARNINGS`: find the missing driver.
 
 Place-and-route (requires OpenROAD on `PATH`, run via the pinned
 `openroad/orfs` Docker image, plus the `klayout` PyPI package for the GDS
