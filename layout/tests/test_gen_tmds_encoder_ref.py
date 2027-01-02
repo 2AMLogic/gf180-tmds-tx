@@ -5,15 +5,11 @@ Stdlib ``unittest``, no PDK, no ``klt``, no KLayout -- run by
 ``python3 -m unittest discover -s layout/tests`` locally and by CI's
 PDK-free ``test`` job.
 
-The byte-for-byte regenerations pin the *signoff* path: both committed
-references must regenerate exactly from the committed post-P&R netlist,
-so a change to the translation cannot silently move what the routed
-layout is graded against. The header source is the committed reference
-itself -- its ``.SUBCKT`` lines are what the original run embedded
-verbatim from the ``klt extract`` output that is not committed. That
-makes these determinism checks, not live extraction evidence; the live
-signoff runs remain the committed ``layout/lvs_reports/`` pair that
-``check_lvs_signoff.py`` grades.
+Both references must regenerate byte for byte from the committed post-P&R
+netlist and the pin order in the committed layout extraction. Taking pins
+from a reference itself would let a truncated header reproduce its own
+missing connections. ``check_lvs_signoff.py`` separately checks the committed
+LVS reports.
 
 The generator's pre-P&R (synthesized-netlist) input mode, and the
 ``SynthModeTest`` cases that exercised it, were removed by issue #976: a
@@ -36,15 +32,18 @@ sys.path.insert(0, str(REPO_ROOT / "layout" / "scripts"))
 import gen_tmds_encoder_ref as gen  # noqa: E402
 
 PNR_NETLIST = REPO_ROOT / "flow" / "tmds_encoder" / "netlist" / "tmds_encoder.pnr.v"
+EXTRACTION = REPO_ROOT / "layout" / "gds" / "tmds_encoder.lvs_extracted.spice"
 COMMITTED_REF = REPO_ROOT / "layout" / "lvs" / "tmds_encoder.ref.spice"
 COMMITTED_NEGCTL = REPO_ROOT / "layout" / "lvs" / "tmds_encoder_negctl.ref.spice"
 
 
-def run_gen(argv: list[str]) -> str:
-    buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):
-        gen.main(argv)
-    return buffer.getvalue()
+def run_gen(headers: Path, out: Path, *options: str) -> None:
+    with contextlib.redirect_stdout(io.StringIO()):
+        gen.main([
+            "--netlist", str(PNR_NETLIST),
+            "--subckt-headers-from", str(headers),
+            "-o", str(out), *options,
+        ])
 
 
 class ParseInstancesTest(unittest.TestCase):
@@ -63,12 +62,20 @@ class ParseInstancesTest(unittest.TestCase):
 
 
 class SubcktHeaderTest(unittest.TestCase):
+    def test_wrapped_header_keeps_output_and_power_pins_across_comment(self):
+        cell = "gf180mcu_fd_sc_mcu9t5v0__dffq_1"
+        headers = gen.parse_subckt_headers(
+            f".SUBCKT {cell} CLK D\n* remaining pins\n+ Q VDD VSS\n"
+        )
+        self.assertEqual(headers[cell], ["CLK", "D", "Q", "VDD", "VSS"])
+
     def test_last_standard_cell_declaration_supplies_ordered_pins(self):
         cell = "gf180mcu_fd_sc_mcu9t5v0__Cell"
         headers = gen.parse_subckt_headers(
             f".SUBCKT {cell} A Z\n"
             f"  .sUbCkT\t{cell}\tZ  a\tVSS VDD\n"
             f"* .SUBCKT {cell} ignored\n"
+            f".SUBCKT {cell.upper()} ignored\n"
             ".SUBCKT tmds_encoder clk data\n"
         )
         self.assertEqual(headers, {cell: ["Z", "a", "VSS", "VDD"]})
@@ -81,20 +88,25 @@ class FromPnrRegenerationTest(unittest.TestCase):
     def test_intact_reference_regenerates_byte_for_byte(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "ref.spice"
-            run_gen(
-                ["--netlist", str(PNR_NETLIST),
-                 "--subckt-headers-from", str(COMMITTED_REF), "-o", str(out)]
-            )
-            self.assertEqual(out.read_text(), COMMITTED_REF.read_text())
+            run_gen(EXTRACTION, out)
+            self.assertEqual(out.read_bytes(), COMMITTED_REF.read_bytes())
 
     def test_negative_control_regenerates_byte_for_byte(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "negctl.spice"
-            run_gen(
-                ["--netlist", str(PNR_NETLIST), "--negative-control",
-                 "--subckt-headers-from", str(COMMITTED_REF), "-o", str(out)]
-            )
-            self.assertEqual(out.read_text(), COMMITTED_NEGCTL.read_text())
+            run_gen(EXTRACTION, out, "--negative-control")
+            self.assertEqual(out.read_bytes(), COMMITTED_NEGCTL.read_bytes())
+
+    def test_stray_continuation_reports_input_path_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "extracted.spice"
+            source.write_text("* comment\n+ Q VDD VSS\n" + EXTRACTION.read_text())
+            out = Path(tmp) / "ref.spice"
+            with self.assertRaises(SystemExit) as ctx:
+                run_gen(source, out)
+            self.assertIn(str(source), str(ctx.exception))
+            self.assertIn("continuation line with no card to continue", str(ctx.exception))
+            self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":
