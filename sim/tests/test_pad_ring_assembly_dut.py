@@ -114,13 +114,15 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
         self.assertEqual(text.count(ends), 1)
         return text.replace(ends, f"{card}\n{ends}")
 
-    def _assert_card_refused(self, card: str) -> None:
+    def _assert_card_refused(self, card: str, *, reason: str | None = None) -> None:
         with self.subTest(card=card):
             with self.assertRaises(gen.TranslationError) as caught:
                 gen.translate(self._with_card(card), "synthetic", "0" * 64)
             # The refusal names the added card, so it is this card that was
             # refused and not the insertion that broke the deck.
             self.assertIn(repr(card.replace("\n+ ", " ")), str(caught.exception))
+            if reason is not None:
+                self.assertIn(reason, str(caught.exception))
 
     def test_orphan_continuation_is_an_error(self):
         text = "* no preceding card\n+ AD=1P\n" + EXTRACTED.read_text()
@@ -130,7 +132,7 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
     def test_wrapped_mos_card_is_copied_verbatim(self):
         card = (
             "X$900 OUTP INP TAIL VSS nfet_03v3 L=0.28U W=2U\n"
-            "+ AS=1P M=1 AD=0.58P\n+ PS=5U PD=2.58U"
+            "+ AS=1P M=1 SA=0 AD=0.58P\n+ PS=5U PD=2.58U"
         )
         out = gen.translate(self._with_card(card), "synthetic", "0" * 64)
         self.assertEqual(out.splitlines()[-4:-1], card.splitlines())
@@ -159,6 +161,22 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
         self._assert_card_refused(diode + " A=2P P=6U\n+ M=2")
         self._assert_card_refused(diode + " A=2P P=6U\n+ p=1U")
 
+    def test_each_diode_requires_positive_area_and_perimeter(self):
+        for diode in (
+            "D$900 VSS OUTP diode_nd2ps_06v0",
+            "D$900 OUTP VDD diode_pd2nw_06v0",
+        ):
+            for bad, other in (
+                ("A=0P", "P=6U"),
+                ("A=-2P", "P=6U"),
+                ("P=0U", "A=2P"),
+                ("P=-6U", "A=2P"),
+            ):
+                for sep in (" ", "\n+ "):
+                    self._assert_card_refused(
+                        f"{diode} {other}{sep}{bad}", reason=f"non-positive {bad}"
+                    )
+
     def test_diode_parameters_must_be_single_scalars(self):
         diode = "D$900 VSS OUTP diode_nd2ps_06v0"
         for params in (
@@ -174,6 +192,12 @@ class RegenerationTests(RegenerationMixin, unittest.TestCase):
         text = self._with_card(diode + " A=2P\n+ P=6U")
         out = gen.translate(text, "synthetic", "0" * 64)
         self.assertEqual(out.splitlines()[-2], f"{diode} area=2P pj=6U")
+
+    def test_diode_preserves_parameter_order_and_scalar_spelling(self):
+        diode = "D$900 OUTP VDD diode_pd2nw_06v0"
+        text = self._with_card(diode + " p=+6.00u\n+ a=2.0e-12")
+        out = gen.translate(text, "synthetic", "0" * 64)
+        self.assertEqual(out.splitlines()[-2], f"{diode} pj=+6.00u area=2.0e-12")
 
     def test_added_ideal_passive_and_global_cards_pass_through(self):
         # The control for the refusal tests below: a card of a kind the

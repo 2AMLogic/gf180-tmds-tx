@@ -53,8 +53,9 @@ apply here:
 
 Both this translator and the final mux translator check complete cards,
 including any `+` continuations. Each MOS card must give positive values
-for L, W, AS, AD, PS and PD. The assembly DUT preserves the original MOS
-lines so the digest cited by simulation records stays stable.
+for L, W, AS, AD, PS and PD. Each clamp finger must give positive values
+for A and P. The assembly DUT preserves the original MOS lines so the
+digest cited by simulation records stays stable.
 
 What this DOES add relative to the two existing `sim/cml-driver-eye` records
 (state this in the record, per the coverage-honesty requirement):
@@ -211,15 +212,18 @@ def translate(text: str, source_label: str, source_sha256: str) -> str:
                     "clamp topology was added to the assembly, extend this "
                     "deliberately rather than silently passing it through"
                 )
-            params = parse_params(d_match.group("params").split(), stripped)
+            params = parse_params(
+                d_match.group("params").split(),
+                stripped,
+                positive_keys=DIODE_PARAM_RENAME,
+            )
             if params.keys() != DIODE_PARAM_RENAME.keys():
                 raise TranslationError(
                     f"D-card {stripped!r} must state exactly A and P "
                     "for the gf180mcu model's AREA and PJ"
                 )
             renamed_parts = [
-                f"{DIODE_PARAM_RENAME[key]}={scalar.text}"
-                for key, scalar in params.items()
+                f"{DIODE_PARAM_RENAME[key]}={value}" for key, value in params.items()
             ]
             body.append(
                 f"D{d_match.group('name')} {d_match.group('a')} {d_match.group('c')} "
