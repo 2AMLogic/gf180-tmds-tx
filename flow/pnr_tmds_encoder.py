@@ -277,11 +277,11 @@ ORFS_LAYER_MAP = ORFS_GF180_PLATFORM / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_ed
 
 _DATABASE_MICRONS_RE = re.compile(r"DATABASE\s+MICRONS\s+(\d+)")
 _LYT_DBU_RE = re.compile(r"<dbu>[^<]*</dbu>")
-# A cell type, then an instance name (or the `#` of a parameter override), then
-# `(`. Not anchored to a line or statement start, since a declaration can follow
-# a `;`, an attribute or a `begin`. A module header has no name before its `(`.
+# A cell type, then an instance name (possibly a macro) or parameter override
+# `#`, then `(`. A declaration can follow a `;`, an attribute or a `begin` on
+# the same line. A module header has no instance name before its `(`.
 _NETLIST_INSTANCE_RE = re.compile(
-    rf"\b({STD_CELL_LIB}__\w+)\b\s*(\\\S+|#|[A-Za-z_][^\s(]*)\s*\("
+    rf"\b({STD_CELL_LIB}__\w+)\b\s*(\\\S+|#|`?[A-Za-z_][^\s(]*)\s*\("
 )
 # A comment, or a token that may legally contain comment markers (a string or
 # an escaped identifier), which has to be matched so it is skipped over.

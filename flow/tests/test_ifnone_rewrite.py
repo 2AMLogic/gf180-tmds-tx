@@ -98,6 +98,19 @@ class CellSelectionTests(unittest.TestCase):
                 inv_body=f"  {PREFIX}absent_func /* gate */ inv_inst ();\n",
             )
 
+    def test_macro_as_vendor_instance_name(self) -> None:
+        top = f"module top ();\n {PREFIX}inv_1 u0 ();\nendmodule\n"
+
+        def inv_body(cell: str) -> str:
+            return f"`define INAME u1\n  {PREFIX}{cell} `INAME ();\n`undef INAME\n"
+
+        with self.subTest(model="present"):
+            out = self.filtered(top, inv_body=inv_body("inv_func"))
+            self.assertIn(f"module {PREFIX}inv_func ", out)
+        with self.subTest(model="absent"):
+            with self.assertRaisesRegex(gl.GateLevelSimError, "no vendor-library block found.*ABSENT_1_V"):
+                self.filtered(top, inv_body=inv_body("absent_1"))
+
     def test_declaration_need_not_start_its_line(self) -> None:
         top = f"module top ();\n {PREFIX}inv_1 u0 ();\nendmodule\n"
         for lead in (
