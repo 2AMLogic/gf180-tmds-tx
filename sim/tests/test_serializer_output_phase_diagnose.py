@@ -79,15 +79,29 @@ class PadAnalysisTests(unittest.TestCase):
             _analyse(_square_trace(len(diagnose.PATTERN) - 1))
 
     def test_crossings_use_the_intervals_straddling_the_level_window(self):
-        # Only [5, 32) sets the midpoint (2 V). The trace touches it at
-        # 6.5 UI, so the following interval must not count a second crossing.
+        # Only [5, 32) sets the midpoint (2 V before inversion). The touch
+        # at 6.5 UI must count once from either side.
         samples = [
             (4, 5), (5, 1), (6.5, 2), (7, 1), (9, 3), (31, 3), (32, -1), (33, 3)
         ]
-        result = _analyse("".join(f"{t * diagnose.TBIT_S} {v}\n" for t, v in samples))
-        self.assertEqual(result.crossings, 4)  # 4.75, 6.5, 8 and 31.25 UI
-        self.assertAlmostEqual(result.shortest_pulse_ui, 1.5)
-        self.assertAlmostEqual(result.displacement_ui, 0.25)
+        for polarity in (1, -1):
+            with self.subTest(polarity=polarity):
+                trace = "".join(f"{t * diagnose.TBIT_S} {polarity * v}\n" for t, v in samples)
+                result = _analyse(trace)
+                self.assertEqual(result.crossings, 4)  # 4.75, 6.5, 8 and 31.25 UI
+                self.assertAlmostEqual(result.shortest_pulse_ui, 1.5)
+                self.assertAlmostEqual(result.displacement_ui, 0.25)
+
+    def test_both_polarities_count_arrival_at_the_midpoint_once(self):
+        # Cross at 7 and 9 UI. Sampling the first crossing or holding the
+        # midpoint until 7.5 UI must leave the start of the pulse at 7 UI.
+        for start in (1, -1):
+            for mid in ([], [(7, 0)], [(7, 0), (7.5, 0)]):
+                with self.subTest(start=start, mid=mid):
+                    samples = [(0, start), (6, start), *mid, (8, -start), (10, start), (33, start)]
+                    result = _analyse("".join(f"{t * diagnose.TBIT_S} {v}\n" for t, v in samples))
+                    self.assertEqual(result.crossings, 2)
+                    self.assertAlmostEqual(result.shortest_pulse_ui, 2.0)
 
     def test_fewer_than_two_crossings_have_no_pulse_width(self):
         for level, crossings in ((-1, 0), (1, 1)):

@@ -28,10 +28,16 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from _harness_fixtures import load_testbench, make_temp_dir  # noqa: E402
+from _harness_fixtures import load_testbench, make_point, make_temp_dir  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
-from harness.crossings import expand, expand_input_pairs  # noqa: E402
+from harness.crossings import (  # noqa: E402
+    SLOT_CHECK_DESCRIPTION,
+    expand,
+    expand_input_pairs,
+    slot_checks,
+)
+from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
 BLOCK = {"gate": "v(g)", "ui": "v(tui)", "slots": 26, "signals": {"a": "v(vd)"}}
@@ -168,9 +174,13 @@ class CrossingsExpandTests(unittest.TestCase):
             {**BLOCK, "signals": {}},
             {**BLOCK, "gate": "v(g)*2"},
             {**BLOCK, "signals": {"a-b": "v(vd)"}},
+            {**BLOCK, "check_slot": True},
+            {key: value for key, value in BLOCK.items() if key != "ui"},
         ):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                expand(bad, "tb.json")
+            for reader in (expand, slot_checks):
+                with self.subTest(bad=bad, reader=reader.__name__):
+                    with self.assertRaises(ValueError):
+                        reader(bad, "tb.json")
 
     def test_an_input_that_is_not_one_probe_is_a_load_error(self):
         # Issue #2088: each of these starts with "v(" and ends with ")". A
@@ -234,7 +244,7 @@ class CrossingsArithmeticTests(unittest.TestCase):
         manifest = {
             "netlist": "frag.spice",
             "measure": {"samples": "length(time)"},
-            "crossings": {**BLOCK, "slots": slots},
+            "crossings": {**BLOCK, "slots": slots, "check_slots": True},
         }
         tb = load_testbench(self, manifest)
         if gate is None:
@@ -255,6 +265,10 @@ class CrossingsArithmeticTests(unittest.TestCase):
         self.assertEqual(m.keys(), tb.measure.keys(), run.stdout + run.stderr)
         self.assertEqual(m["samples"], len(samples))
         self.assertAlmostEqual(m["xn_a"], len(times))
+        # Grade the full arrival count, even when the last arrival has no slot.
+        result = runner_mod.PointResult(point=make_point(), status="ok", measurements=m)
+        verdict = evaluate_results(tb, [result])
+        self.assertEqual(verdict["status"], "fail" if len(times) > slots else "pass")
         for k in range(1, slots + 1):
             if k <= len(times):
                 self.assertAlmostEqual(m[f"xt{k}_a"] * 1e9, times[k - 1])
@@ -270,11 +284,12 @@ class CrossingsArithmeticTests(unittest.TestCase):
 
     def test_touch_counts_on_arrival_in_either_polarity(self):
         for sign in (1, -1):
-            with self.subTest(sign=sign):
-                samples = [sign * v for v in (-0.5, 0, -0.5, 0.5, 0.5, 0.5, -0.5)]
-                m = self.check_crossings(samples, [1, 2.5, 5.5])
-                self.assertAlmostEqual(m["xoff_a"], 0)
-                self.assertAlmostEqual(m["xdisp_a"], 0.5)
+            samples = [sign * v for v in (-0.5, 0, -0.5, 0.5, 0.5, 0.5, -0.5)]
+            for slots in (2, 3, 4):
+                with self.subTest(sign=sign, slots=slots):
+                    m = self.check_crossings(samples, [1, 2.5, 5.5], slots=slots)
+                    self.assertAlmostEqual(m["xoff_a"], 0)
+                    self.assertAlmostEqual(m["xdisp_a"], 0.5)
 
     def test_plateau_counts_only_its_first_sample(self):
         self.check_crossings([5, 3, 3, 3, 5, 1, 3, 3, 1], [1, 4.5, 6])
@@ -295,6 +310,54 @@ class CrossingsArithmeticTests(unittest.TestCase):
     def test_overflow_affects_count_and_displacement_but_not_shortest_pulse(self):
         m = self.check_crossings([-1, 1, 1, 1, -1, 0, -1], [0.5, 3.5, 5], slots=2)
         self.assertAlmostEqual(m["xdisp_a"], 0.5)
+
+
+class SlotChecksTests(unittest.TestCase):
+    """``check_slots`` (issue #2085): the block derives each signal's
+    ``xn_<tag>`` maximum from the ``slots`` its shortest pulse walks."""
+
+    SIGNALS = {"c1": "v(vd_c1)", "c0": "v(vd_c0)", "se": "v(vd_se)"}
+
+    def _block(self, **extra):
+        return {**BLOCK, "signals": self.SIGNALS, **extra}
+
+    def test_each_signal_is_held_to_the_slots_the_search_walks(self):
+        for slots in (2, 13, 26):
+            with self.subTest(slots=slots):
+                checks = slot_checks(self._block(slots=slots, check_slots=True), "tb.json")
+                # Block order, not sorted: the order the grader reports in.
+                self.assertEqual(list(checks), ["xn_c1", "xn_c0", "xn_se"])
+                description = SLOT_CHECK_DESCRIPTION.format(slots=slots)
+                self.assertIn(f"walks {slots} crossings", description)
+                for check in checks.values():
+                    self.assertEqual(check, {"max": slots, "description": description})
+                    self.assertIs(type(check["max"]), int)
+
+    def test_every_derived_check_names_a_measurement_the_block_expands(self):
+        block = self._block(check_slots=True)
+        self.assertLessEqual(slot_checks(block, "tb.json").keys(), expand(block, "tb.json").keys())
+
+    def test_the_block_declares_no_check_unless_it_opts_in(self):
+        for block in (self._block(), self._block(check_slots=False)):
+            with self.subTest(block=block):
+                self.assertEqual(slot_checks(block, "tb.json"), {})
+
+    def test_the_option_changes_no_measurement(self):
+        plain = expand(self._block(), "tb.json")
+        for value in (True, False):
+            with self.subTest(check_slots=value):
+                graded = expand(self._block(check_slots=value), "tb.json")
+                self.assertEqual(list(graded.items()), list(plain.items()))
+
+    def test_the_option_is_a_boolean_and_nothing_else(self):
+        # 1 == True in Python, so the values are matched by type.
+        for bad in (1, 0, "true", "", None, [], 26):
+            for reader in (expand, slot_checks):
+                with self.subTest(bad=bad, reader=reader.__name__):
+                    with self.assertRaisesRegex(
+                        ValueError, r"^tb\.json: 'crossings\.check_slots' must be true or false$"
+                    ):
+                        reader(self._block(check_slots=bad), "tb.json")
 
 
 class InputPairsExpandTests(unittest.TestCase):
@@ -557,6 +620,20 @@ class InputPairsLoaderTests(unittest.TestCase):
             self.assertIn("expr", entries[name], name)
             self.assertNotIn("m_", entries[name]["expr"], name)
         self.assertTrue(entries["tr_d0p"]["expr"].endswith("/nr_d0p"))
+
+    def test_slot_limit_applies_only_to_pad_counts_in_the_request(self):
+        manifest = {
+            **self.MANIFEST,
+            "crossings": {**self.MANIFEST["crossings"], "check_slots": True},
+            "checks": {"xn_a": {"min": 1}, "nr_d0p": {"min": 3}},
+        }
+        tb = load_testbench(self, manifest)
+        limits = {
+            entry["name"]: entry["limits"]
+            for entry in klt.request_measurements(tb)
+            if "limits" in entry
+        }
+        self.assertEqual(limits, {"xn_a": {"min": 1, "max": 2}, "nr_d0p": {"min": 3}})
 
 
 class StdcellBenchTests(unittest.TestCase):

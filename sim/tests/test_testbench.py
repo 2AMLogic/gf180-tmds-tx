@@ -35,6 +35,29 @@ from harness import runner as runner_mod  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
 
 
+class ManifestLineListTests(unittest.TestCase):
+    def _load(self, **fields):
+        return load_testbench(
+            self, {"netlist": "frag.spice", "measure": {"x": "v(x)"}, **fields}
+        )
+
+    def test_omitted_and_empty_lists(self):
+        default = self._load()
+        self.assertEqual(default.analyses, ("op",))
+        self.assertEqual(default.options, ())
+        empty = self._load(analyses=[], options=[])
+        self.assertEqual(empty.analyses, ())
+        self.assertEqual(empty.options, ())
+
+    def test_each_field_requires_a_list_of_strings(self):
+        for field, line in (("analyses", "op"), ("options", "method=gear")):
+            for value in (line, None, {line: True}, [line, 1], [line, None], [[line]]):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaises(ValueError) as caught:
+                        self._load(**{field: value})
+                    self.assertIn(f"tb.json: '{field}' must be a list", str(caught.exception))
+
+
 class TestbenchTransientValidationTests(unittest.TestCase):
     def test_rates_without_transient_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -187,10 +210,8 @@ class TestbenchTransientValidationTests(unittest.TestCase):
                 self.assertIn(f"tb.json: {where!r} entry ", str(caught.exception))
 
     def test_separate_commands_and_a_continued_raw_card_stay_valid(self):
-        """The one-line rule is on analysis entries only: several commands
-        as separate entries, tabs and SPICE suffixes inside one, and a raw
-        ``meas`` card continued over two lines all load and reach the deck
-        as written."""
+        """Separate commands, tabs and SPICE suffixes within a command, and
+        a raw ``meas`` card continued over two lines reach the deck as written."""
         card = "TRIG v(x) VAL=0.1 RISE=1\n+ TARG v(x) VAL=0.9 RISE=1"
         lines = ["op", "tran 2e-12 20e-9 0 20e-12", "TrAn\t2p\t20n 1n 20p"]
         tb = per_rate_testbench(
@@ -246,6 +267,195 @@ class TestbenchTransientValidationTests(unittest.TestCase):
         )
         self.assertEqual(tb.rates_mbps, ())
         self.assertEqual(tb.transient, {})
+
+
+class CrossingSlotCheckTests(unittest.TestCase):
+    """``crossings.check_slots`` (issue #2085): the loader holds every
+    counted signal to the ``slots`` its shortest pulse walks, so the limit
+    cannot lag a changed search depth.
+
+    The issue's reproduction: ``sim/final-mux-stdcell`` wrote ``"max": 26``
+    by hand on each of its four counts. With ``slots`` shortened to 2 the
+    1 pF copy's shortest pulse read 2.958 UI -- its first interval -- where
+    the whole window's is 0.959 UI, and the bench still passed, because the
+    four maxima still read 26.
+    """
+
+    BENCH = SIM_DIR / "final-mux-stdcell" / "testbench"
+    #: Crossing counts from the bench's first archived run
+    #: (``records/20261225-210017-102dd54.md``): twelve ideal edges on each
+    #: pad copy, 22 on the same-edge negative control.
+    ARCHIVED = {"xn_c0": 12, "xn_c1": 12, "xn_c2": 12, "xn_se": 22}
+
+    @staticmethod
+    def _manifest(checks=None, **block) -> dict:
+        manifest = {
+            "netlist": "frag.spice",
+            "analyses": ["op"],
+            "measure": {"vout": "v(out)"},
+            "crossings": {
+                "gate": "v(g)",
+                "ui": "v(tui)",
+                "slots": 5,
+                "signals": {"b": "v(vb)", "a": "v(va)"},
+                **block,
+            },
+        }
+        if checks is not None:
+            manifest["checks"] = checks
+        return manifest
+
+    def _shipped_with_slots(self, slots: int) -> tb_mod.Testbench:
+        """The shipped bench, loaded from a copy whose search walks ``slots``
+        crossings and is otherwise the committed text."""
+        bench = make_temp_dir(self) / "final-mux-stdcell" / "testbench"
+        bench.mkdir(parents=True)
+        manifest = json.loads((self.BENCH / tb_mod.MANIFEST_NAME).read_text())
+        manifest["crossings"]["slots"] = slots
+        netlist = self.BENCH / manifest["netlist"]
+        _write_manifest(bench, manifest)
+        (bench / netlist.name).write_bytes(netlist.read_bytes())
+        return tb_mod.load(bench)
+
+    def test_opting_in_derives_one_maximum_per_signal_in_signal_order(self):
+        for slots in (2, 5, 26):
+            with self.subTest(slots=slots):
+                tb = load_testbench(self, self._manifest(check_slots=True, slots=slots))
+                self.assertEqual(list(tb.checks), ["xn_b", "xn_a"])
+                for check in tb.checks.values():
+                    limits = tb_mod.configured_limits(check, tb_mod.POINT_CHECKS)
+                    self.assertEqual(limits, {"max": slots})
+                    self.assertIn(f"walks {slots} crossings", check["description"])
+                # An ordinary check: it names a measurement and grades.
+                self.assertLessEqual(tb.checks.keys(), tb.measure.keys())
+                tb_mod.validate_checks(tb)
+
+    def test_a_graded_count_cannot_share_an_ngspice_vector_with_a_declared_measurement(self):
+        manifest = self._manifest(check_slots=True)
+        manifest["measure"]["XN_A"] = "0"
+        with self.assertRaisesRegex(ValueError, r"duplicate measurement names \['XN_A', 'xn_a'\]"):
+            load_testbench(self, manifest)
+
+    def test_a_manifest_check_on_a_counted_signal_keeps_its_other_limits(self):
+        tb = load_testbench(
+            self,
+            self._manifest(
+                {
+                    "vout": {"min": 0.5},
+                    "xn_a": {"min": 3, "max_spread_pct": 10.0, "description": "the control"},
+                },
+                check_slots=True,
+            ),
+        )
+        # Derived checks lead in signal order; the manifest's others follow.
+        self.assertEqual(list(tb.checks), ["xn_b", "xn_a", "vout"])
+        self.assertEqual(
+            tb.checks["xn_a"],
+            {"max": 5, "min": 3, "max_spread_pct": 10.0, "description": "the control"},
+        )
+        self.assertEqual(tb.checks["vout"], {"min": 0.5})
+        self.assertIn("walks 5 crossings", tb.checks["xn_b"]["description"])
+
+    def test_an_explicit_maximum_beside_the_derived_one_is_refused(self):
+        # A larger one is the defect; an equal or unset one is still a
+        # second statement of the depth that a changed 'slots' leaves behind.
+        for competing in (26, 5, 4, None):
+            with self.subTest(max=competing):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"tb\.json: check 'xn_a' sets 'max', but 'crossings\.check_slots' "
+                    r"derives that limit from 'crossings\.slots' \(5\)",
+                ):
+                    load_testbench(
+                        self,
+                        self._manifest({"xn_a": {"min": 3, "max": competing}}, check_slots=True),
+                    )
+
+    def test_without_the_option_checks_load_as_the_manifest_wrote_them(self):
+        """The legacy form: hand-written maxima stay legal, nothing is added
+        or reordered, and a block with no checks grades nothing."""
+        written = {"xn_a": {"max": 26, "min": 3}, "vout": {"min": 0.5}}
+        for block in ({}, {"check_slots": False}):
+            with self.subTest(block=block):
+                tb = load_testbench(self, self._manifest(written, **block))
+                self.assertEqual(list(tb.checks.items()), list(written.items()))
+                self.assertEqual(load_testbench(self, self._manifest(**block)).checks, {})
+        self.assertEqual(
+            list(load_testbench(self, self._manifest(check_slots=True)).measure),
+            list(load_testbench(self, self._manifest()).measure),
+        )
+
+    def test_a_malformed_check_or_option_is_still_refused_by_name(self):
+        with self.assertRaisesRegex(ValueError, r"check 'xn_a' must be a map of limits, not int"):
+            load_testbench(self, self._manifest({"xn_a": 26}, check_slots=True))
+        with self.assertRaisesRegex(ValueError, r"'crossings\.check_slots' must be true or false"):
+            load_testbench(self, self._manifest(check_slots="yes"))
+
+    def test_the_shipped_bench_writes_its_search_depth_once(self):
+        manifest = json.loads((self.BENCH / tb_mod.MANIFEST_NAME).read_text())
+        block = manifest["crossings"]
+        self.assertIs(block["check_slots"], True)
+        # The manifest keeps the negative control's floor and no maximum.
+        self.assertEqual(list(manifest["checks"]), ["xn_se"])
+        self.assertEqual(
+            tb_mod.configured_limits(manifest["checks"]["xn_se"], tb_mod.POINT_CHECKS),
+            {"min": 13},
+        )
+        tb = tb_mod.load(self.BENCH)
+        self.assertEqual(list(tb.checks), [f"xn_{tag}" for tag in block["signals"]])
+        limits = {
+            name: tb_mod.configured_limits(check, tb_mod.POINT_CHECKS)
+            for name, check in tb.checks.items()
+        }
+        depth = {"max": block["slots"]}
+        self.assertEqual(
+            limits,
+            {"xn_c0": depth, "xn_c1": depth, "xn_c2": depth, "xn_se": {"min": 13, **depth}},
+        )
+        self.assertTrue(tb.checks["xn_se"]["description"].startswith("Negative control"))
+
+    def test_the_skew_bench_stays_ungraded(self):
+        tb = tb_mod.load(SIM_DIR / "final-mux-stdcell-skew")
+        self.assertTrue(any(name.startswith("xn_") for name in tb.measure))
+        self.assertEqual(tb.checks, {})
+
+    def test_a_shortened_search_fails_the_counts_it_no_longer_covers(self):
+        """The archived counts against the shipped bench at each depth: a
+        search shorter than a signal's count fails that signal, and the
+        shipped 26 (like 22, the largest count) passes."""
+        point = make_point("ss", 125.0, 2.97, 270.0)
+        expected = {
+            2: [("xn_c0", "max"), ("xn_c1", "max"), ("xn_c2", "max"), ("xn_se", "max")],
+            13: [("xn_se", "max")],
+            22: [],
+            26: [],
+        }
+        for slots, failing in expected.items():
+            with self.subTest(slots=slots):
+                tb = self._shipped_with_slots(slots)
+                result = runner_mod.PointResult(
+                    point=point, status="ok", measurements=dict(self.ARCHIVED)
+                )
+                verdict = report_mod.evaluate_results(tb, [result], expected_points=1)
+                self.assertEqual(
+                    [(f["measurement"], f["kind"]) for f in verdict["failures"]], failing
+                )
+                limits = {f["limit"] for f in verdict["failures"]}
+                self.assertEqual(limits, {slots} if failing else set())
+                self.assertEqual(verdict["status"], "fail" if failing else "pass")
+
+    def test_the_negative_control_floor_survives_the_merge(self):
+        """A bench that cannot see the same-edge defect still fails: the
+        control's count at the ideal 12 is under its floor of 13."""
+        tb = tb_mod.load(self.BENCH)
+        blind = {**self.ARCHIVED, "xn_se": 12}
+        result = runner_mod.PointResult(
+            point=make_point("ss", 125.0, 2.97, 270.0), status="ok", measurements=blind
+        )
+        failures = report_mod.evaluate_results(tb, [result], expected_points=1)["failures"]
+        self.assertEqual(
+            [(f["measurement"], f["kind"], f["limit"]) for f in failures], [("xn_se", "min", 13)]
+        )
 
 
 class RateAxisTests(unittest.TestCase):
@@ -639,6 +849,82 @@ class DuplicateKeyTests(unittest.TestCase):
                     )
                     doubled += 1
         self.assertGreater(doubled, 0)
+
+
+class MeasurementNameTests(unittest.TestCase):
+    """All measurement declarations share ngspice's vector names (#2123)."""
+
+    TRANSITIONS = {
+        "levels": {"lo": "v(lo)", "hi": "v(hi)"},
+        "edges": {"rise": {"window": "v(g)", "from": "lo", "to": "hi"}},
+        "signals": {"c2": "v(out)"},
+    }
+    INPUT_PAIRS = {
+        "gate": "v(g)",
+        "supply": "v(vdd)",
+        "pairs": {"d0": {"p": "v(dp)", "n": "v(dn)"}},
+    }
+    CROSSINGS = {"gate": "v(g)", "ui": "v(ui)", "slots": 2, "signals": {"c1": "v(out)"}}
+
+    def _load_with_blocks(self, measure):
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "crossings": self.CROSSINGS,
+                "measure": measure,
+                "input_pairs": self.INPUT_PAIRS,
+                "transitions": self.TRANSITIONS,
+            },
+        )
+
+    def test_explicit_names_collide_in_either_order(self):
+        for names in (("Rise", "rise"), ("rise", "Rise")):
+            with self.subTest(names=names), self.assertRaisesRegex(
+                ValueError, r"tb\.json: .*\['Rise', 'rise'\]"
+            ):
+                load_testbench(
+                    self, {"netlist": "frag.spice", "measure": dict.fromkeys(names, "1")}
+                )
+
+    def test_generated_names_cannot_be_redefined_even_with_different_case(self):
+        generated = ["xn_c1", "trise_c2", "skr_d0"]
+        for names in (generated, [name.upper() for name in generated]):
+            with self.subTest(names=names):
+                with self.assertRaises(ValueError) as caught:
+                    self._load_with_blocks(dict.fromkeys(names, "1"))
+                conflicts = sorted(set(generated + names))
+                self.assertIn(f"duplicate measurement names {conflicts}", str(caught.exception))
+
+    def test_tags_differing_only_in_case_collide_within_a_generated_block(self):
+        for field, block, name in (
+            ("transitions", self.TRANSITIONS, "trise"),
+            ("crossings", self.CROSSINGS, "xn"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(
+                ValueError, f"'{name}_Y', '{name}_y'"
+            ):
+                signals = {"y": "v(a)", "Y": "v(b)"}
+                manifest = {"netlist": "frag.spice", "measure": {"other": "1"}}
+                load_testbench(self, {**manifest, field: {**block, "signals": signals}})
+
+    def test_invalid_vector_names_are_still_refused(self):
+        for name in ("bad-name", "___"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                ValueError, f"measurement name {name!r} must be alphanumeric/underscore"
+            ):
+                self._load_with_blocks({name: "1"})
+
+    def test_distinct_names_keep_their_spelling_expressions_and_order(self):
+        declared = {"Rise": "m_trise_c2", "half": "m_Rise/2"}
+        tb = self._load_with_blocks(declared)
+        expected = [
+            *tb_mod.expand_transitions(self.TRANSITIONS, "tb.json").items(),
+            *tb_mod.expand_input_pairs(self.INPUT_PAIRS, "tb.json").items(),
+            *declared.items(),
+            *tb_mod.expand_crossings(self.CROSSINGS, "tb.json").items(),
+        ]
+        self.assertEqual(list(tb.measure.items()), expected)
 
 
 class CheckKeyTests(unittest.TestCase):

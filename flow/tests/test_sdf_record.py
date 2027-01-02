@@ -32,7 +32,6 @@ import contextlib
 import hashlib
 import io
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -49,6 +48,7 @@ sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _fixtures import (  # noqa: E402
     PDK,
+    RECORD_ID_RE,
     RID,
     not_root,
     overlap_replacement,
@@ -63,7 +63,6 @@ from flow import synth_tmds_encoder as synth  # noqa: E402
 
 #: The commit the driver ran at -- shares no substring with ``RID``.
 COMMIT = "fedcba9876543210"
-RECORD_ID_RE = re.compile(r"\b\d{8}-\d{6}-[0-9a-f]{7}\b")
 
 # Each differs from the other in both halves, so a mix of the two is neither.
 DEF_A = b"# P&R run A\nDESIGN tmds_encoder ;\n# end of run A\n"

@@ -47,8 +47,8 @@ from flow import synth_tmds_encoder as synth  # noqa: E402
 REPORTS_DIR = REPO_ROOT / "flow" / "tmds_encoder" / "reports"
 
 #: Saved logs of real runs, replayed as the stub process's output.
-PNR_LOG = REPORTS_DIR / f"{sta.PNR_RECORD_ID}.pnr.log"
-SDF_LOG = REPORTS_DIR / f"{sta.SPEF_RECORD_ID}.sta.log"
+PNR_LOG = REPORTS_DIR / "20260817-105608-049c240.pnr.log"
+SDF_LOG = REPORTS_DIR / "20260817-105709-049c240.sta.log"
 STA_ID = "20260817-110611-37e197a"
 
 STDOUT = "OpenROAD v0.0\n[INFO] placed 12 objects\n"
@@ -376,6 +376,9 @@ class DriverTest(unittest.TestCase):
         self.assertIn(f"{sdf.SPEF_PATH} was not written", err)
 
     def test_sta_driver_parses_the_returned_text_at_every_corner_and_target(self):
+        inputs = (self.netlist, pnr.FINAL_DEF, sdf.SPEF_PATH)
+        for path in inputs:
+            path.write_text(f"contents of {path.name}")
         with (
             mock.patch.object(pnr, "openroad_version") as version,
             mock.patch.object(sta, "build_sdc", wraps=sta.build_sdc) as render,
@@ -383,7 +386,13 @@ class DriverTest(unittest.TestCase):
             code, out, err, launcher = self.drive(
                 "sta", lambda script, log_path: (0, archived_sta_log(log_path))
             )
-        sta.assert_def_matches_netlist.assert_called_once_with(self.netlist, pnr.FINAL_DEF)
+        # The check and every pass read one private copy of each input.
+        sta.assert_def_matches_netlist.assert_called_once()
+        run_netlist, run_def = sta.assert_def_matches_netlist.call_args.args
+        run_spef = tcl_path(launcher.calls[0][0], "read_spef")
+        for copy, shared in zip((run_netlist, run_def, run_spef), inputs):
+            self.assertTrue(copy.is_relative_to(pnr.BUILD_DIR), copy)
+            self.assertEqual(copy.read_text(), f"contents of {shared.name}")
         self.assertEqual(version.call_count, 0, "--no-record only needs timing results")
         runs = [
             (corner, target, freq_mhz, self.reports / f"{RID}.sta_{corner}_{target}.log")
@@ -392,8 +401,8 @@ class DriverTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(launcher.log_paths, [log_path for _c, _t, _f, log_path in runs])
         for script, _log_path in launcher.calls:
-            self.assertIn(f"read_def {pnr.FINAL_DEF}", script.splitlines())
-            self.assertIn(f"read_spef {sdf.SPEF_PATH}", script.splitlines())
+            self.assertIn(f"read_def {run_def}", script.splitlines())
+            self.assertIn(f"read_spef {run_spef}", script.splitlines())
         self.assertEqual(
             [line for line in out.splitlines() if line.startswith("  setup ")],
             [

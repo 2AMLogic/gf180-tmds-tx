@@ -77,6 +77,10 @@ A manifest may declare a ``crossings`` block: crossing count, edge
 displacement and shortest pulse of one or more signals, expanded like
 ``transitions`` into expression measurements (``harness/crossings.py``).
 
+With ``"check_slots": true``, ``load`` limits each signal's crossing count
+to the number of crossings used to find its shortest pulse (issue #2085,
+``_with_slot_checks``). By default the block adds no checks.
+
 ## Complementary input pairs (issue #2086)
 
 A manifest may declare an ``input_pairs`` block: the complement skew of each
@@ -122,6 +126,7 @@ import operator
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 
 from . import REPO_ROOT
@@ -133,6 +138,7 @@ from .corners import (
 )
 from .crossings import expand as expand_crossings
 from .crossings import expand_input_pairs
+from .crossings import slot_checks as crossing_slot_checks
 from .provenance import digest_and_text
 from .transitions import expand as expand_transitions
 
@@ -495,6 +501,35 @@ def _sweep(values: object, name: str, path: Path, *, allow_empty: bool = False) 
     return tuple(values)
 
 
+def _line_list(values: object, name: str, path: Path) -> tuple[str, ...]:
+    """Check the JSON shape before a bare string can turn into single characters.
+
+    The analysis and solver validators check line boundaries on the resulting
+    entries, including those of a directly constructed testbench.
+    """
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise ValueError(f"{path}: {name!r} must be a list of single-line strings")
+    return tuple(values)
+
+
+def _validate_one_line(tb: Testbench, name: str, key: int | str, entry: str) -> None:
+    """An extra line can change the analysis or solver behind the record."""
+    if not isinstance(entry, str) or not has_line_break(entry):
+        return
+    where = f"{name}[{key}]"
+    prefix = f"{tb.directory / MANIFEST_NAME}: {where!r} entry {entry!r} holds a line break"
+    if name == "options":
+        raise ValueError(
+            f"{prefix} -- the solver method depends on card order. "
+            "Give each .options card its own 'options' entry"
+        )
+    raise ValueError(
+        f"{prefix} -- the checks read an entry as one command line, so text after "
+        "the break would reach ngspice unchecked. Give each command its own "
+        "'analyses' entry; an 'analyses_by_rate' entry takes one command"
+    )
+
+
 def _rates(values: object, path: Path) -> tuple[float, ...]:
     """The manifest's ``rates_mbps`` axis as floats, in the order written.
 
@@ -579,6 +614,94 @@ def _mapping(value: object, path: Path) -> dict:
     if isinstance(value, dict):
         return value
     return _unique_object(value, path)
+
+
+def _measurements(manifest: dict, path: Path) -> dict[str, str]:
+    """Check ngspice vector names before merging measurements in evaluation order.
+
+    Explicit expressions can read transition and input-pair measurements.
+    Crossings read only node vectors and their own entries, so they come last.
+    ngspice lowercases vector names, so a later assignment can overwrite an
+    earlier reading even when their JSON keys differ (#2123).
+    """
+    declared = _mapping(_require(manifest, "measure", path), path)
+    if not declared:
+        raise ValueError(f"{path}: 'measure' must define at least one measurement")
+
+    groups = {}
+    if "transitions" in manifest:
+        groups["transitions"] = expand_transitions(manifest["transitions"], str(path))
+    if "input_pairs" in manifest:
+        groups["input_pairs"] = expand_input_pairs(manifest["input_pairs"], str(path))
+    groups["measure"] = declared
+    if "crossings" in manifest:
+        groups["crossings"] = expand_crossings(manifest["crossings"], str(path))
+
+    first: dict[str, str] = {}
+    conflicts: set[str] = set()
+    for name in chain.from_iterable(groups.values()):
+        if not name.replace("_", "").isalnum():
+            raise ValueError(
+                f"{path}: measurement name {name!r} must be alphanumeric/underscore "
+                "(it becomes an ngspice vector name)"
+            )
+        key = name.lower()
+        if key in first:
+            conflicts.update((first[key], name))
+        else:
+            first[key] = name
+    if conflicts:
+        message = f"{path}: duplicate measurement names {sorted(conflicts)} (ngspice ignores case)"
+        for block, entries in groups.items():
+            if block != "measure":
+                generated = sorted(name for name in conflicts if name in entries)
+                if generated:
+                    message += f". {generated} are also expanded by the {block!r} block"
+        raise ValueError(message)
+
+    leading, *rest = groups.values()
+    for group in rest:
+        leading.update(group)
+    return leading
+
+
+def _with_slot_checks(checks: dict, derived: dict[str, dict], manifest_path: Path) -> dict:
+    """The manifest's ``checks`` with the maxima its ``crossings`` block
+    derives from ``slots`` (``crossings.slot_checks``, issue #2085).
+
+    The derived checks come first, in the block's signal order, and the
+    manifest's other checks follow in their own. A manifest check on a
+    derived name is merged into it: its other limits (a floor that makes the
+    signal a negative control) and its own description are kept, and the
+    derived description is used only where it wrote none. A ``max`` there is
+    refused, ``null`` included: it is a second copy of the search depth, the
+    one a changed ``slots`` would leave behind, and an unset one would read
+    as switching the derived limit off. Nothing derived (``check_slots``
+    absent or false) returns ``checks`` itself, so a bench that does not opt
+    in loads exactly as written.
+
+    An entry that is not an object is left for ``validate_checks``, which
+    refuses it by name.
+    """
+    if not derived:
+        return checks
+    merged: dict = {}
+    for name, limit in derived.items():
+        own = checks.get(name, {})
+        if not isinstance(own, dict):
+            continue
+        if "max" in own:
+            raise ValueError(
+                f"{manifest_path}: check {name!r} sets 'max', but 'crossings.check_slots' "
+                f"derives that limit from 'crossings.slots' ({limit['max']}) -- remove "
+                "the 'max' (its other limits are kept), or drop 'check_slots' to write "
+                "the maxima by hand"
+            )
+        merged[name] = {"max": limit["max"], **own}
+        merged[name].setdefault("description", limit["description"])
+    for name, spec in checks.items():
+        merged.setdefault(name, spec)
+    return merged
 
 
 def resolve_dut(value: str | Path, manifest_dir: Path) -> Path:
@@ -686,19 +809,21 @@ def _runs_tran(tb: Testbench) -> bool:
 
 
 def validate_solver_method(tb: Testbench) -> None:
-    """Refuse a ``--solver-method`` selection this testbench cannot honour.
+    """Check option card boundaries and any ``--solver-method`` selection.
 
     ``load`` calls this, and so does ``runner._prepare_options`` -- the one
     place every deck, batch body and envelope body's option lines come from
     -- so a ``Testbench`` built directly meets the same refusals, before any
-    point runs or any byte is written. Three rules:
+    point runs or any byte is written. Each entry must be a single card
+    for ``_manifest_method`` to apply ngspice's precedence rules. When the
+    flag is given:
 
     * the value is one of ``SOLVER_METHODS``;
     * the flag and the manifest never both select the method;
     * the testbench runs a ``tran`` analysis to which the selection applies.
-
-    Nothing selected -- the default -- is always valid.
     """
+    for index, entry in enumerate(tb.options):
+        _validate_one_line(tb, "options", index, entry)
     if not tb.solver_method:
         return
     manifest_path = tb.directory / MANIFEST_NAME
@@ -756,52 +881,10 @@ def load(
     if not netlist.is_file():
         raise FileNotFoundError(f"{manifest_path}: netlist {netlist} does not exist")
 
-    declared = _mapping(_require(manifest, "measure", manifest_path), manifest_path)
-    if not declared:
-        raise ValueError(f"{manifest_path}: 'measure' must define at least one measurement")
-    # A 'transitions' block expands to ordinary expression measurements
-    # (harness/transitions.py). They come first: the control block evaluates
-    # 'measure' in order, and the manifest's own entries may read them.
-    leading: dict[str, str] = {}
-    if "transitions" in manifest:
-        leading = expand_transitions(manifest["transitions"], str(manifest_path))
-        clash = sorted(leading.keys() & declared.keys())
-        if clash:
-            raise ValueError(
-                f"{manifest_path}: 'measure' redefines measurement(s) {clash} "
-                "that the 'transitions' block expands to"
-            )
-    # An 'input_pairs' block (harness/crossings.py) reads only node vectors
-    # and its own entries. It too precedes the manifest's measurements.
-    if "input_pairs" in manifest:
-        pairs = expand_input_pairs(manifest["input_pairs"], str(manifest_path))
-        clash = sorted(pairs.keys() & (leading.keys() | declared.keys()))
-        if clash:
-            raise ValueError(
-                f"{manifest_path}: measurement(s) {clash} are also expanded by "
-                "the 'input_pairs' block"
-            )
-        leading.update(pairs)
-    # The decoded objects are the maps the Testbench carries; a fresh one is
-    # built only where a block's entries have to precede the manifest's.
-    measure: dict[str, str] = {**leading, **declared} if leading else declared
-    # A 'crossings' block (harness/crossings.py) reads only node vectors and
-    # its own entries, so it follows the manifest's measurements.
+    measure = _measurements(manifest, manifest_path)
+    slot_checks: dict[str, dict] = {}
     if "crossings" in manifest:
-        crossings = expand_crossings(manifest["crossings"], str(manifest_path))
-        clash = sorted(crossings.keys() & measure.keys())
-        if clash:
-            raise ValueError(
-                f"{manifest_path}: measurement(s) {clash} are also expanded by "
-                "the 'crossings' block"
-            )
-        measure.update(crossings)
-    for key in measure:
-        if not key.replace("_", "").isalnum():
-            raise ValueError(
-                f"{manifest_path}: measurement name {key!r} must be alphanumeric/underscore "
-                "(it becomes an ngspice vector name)"
-            )
+        slot_checks = crossing_slot_checks(manifest["crossings"], str(manifest_path))
 
     dut_value = dut if dut is not None else manifest.get("dut")
     dut_path = resolve_dut(dut_value, directory) if dut_value else None
@@ -829,20 +912,24 @@ def load(
         nominal_supply_v=float(manifest.get("nominal_supply_v", DEFAULT_NOMINAL_SUPPLY_V)),
         supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
-        analyses=tuple(manifest.get("analyses", ("op",))),
         analyses_by_rate=_rate_map(
             manifest.get("analyses_by_rate", {}), "analyses_by_rate", manifest_path
         ),
         measure=measure,
         params=params,
-        checks=_mapping(manifest.get("checks", {}), manifest_path),
-        options=tuple(manifest.get("options", ())),
+        checks=_with_slot_checks(
+            _mapping(manifest.get("checks", {}), manifest_path), slot_checks, manifest_path
+        ),
         solver_method=solver_method or "",
         rates_mbps=_rates(manifest.get("rates_mbps", []), manifest_path),
         transient=_mapping(manifest.get("transient", {}), manifest_path),
         manifest_digest=manifest_digest,
     )
-    # An omitted 'temperatures_c' keeps the dataclass default.
+    # Omitted lists keep their dataclass defaults.
+    if "analyses" in manifest:
+        tb.analyses = _line_list(manifest["analyses"], "analyses", manifest_path)
+    if "options" in manifest:
+        tb.options = _line_list(manifest["options"], "options", manifest_path)
     if "temperatures_c" in manifest:
         tb.temperatures_c = tuple(
             float(t) for t in _sweep(manifest["temperatures_c"], "temperatures_c", manifest_path)
@@ -946,11 +1033,9 @@ def _read_as(value: object) -> str:
 def has_line_break(text: str) -> bool:
     """Whether ``text`` holds a line feed or a carriage return.
 
-    The one-line rule for text the harness emits as a single control-block
-    command: ngspice ends a command at a line feed and drops a carriage
-    return, so either one changes what runs. A manifest's analysis entries
-    (``validate_transient``) and the ``klt sim`` expression measurements
-    (``request_inputs``) are both held to it.
+    ngspice starts a new line at a line feed and drops a carriage return.
+    Either can change what runs for an analysis command, an option card
+    or a ``klt sim`` expression measurement.
     """
     return "\n" in text or "\r" in text
 
@@ -1094,9 +1179,9 @@ def validate_transient(tb: Testbench) -> None:
             f"got rates_mbps={list(tb.rates_mbps)!r} transient={tb.transient!r}"
         )
     for index, entry in enumerate(tb.analyses):
-        _validate_one_line(tb, f"analyses[{index}]", entry)
+        _validate_one_line(tb, "analyses", index, entry)
     for rate, entry in tb.analyses_by_rate.items():
-        _validate_one_line(tb, f"analyses_by_rate[{rate:g}]", entry)
+        _validate_one_line(tb, "analyses_by_rate", f"{rate:g}", entry)
     if not tb.transient:
         return
     missing = [key for key in TRAN_TIME_TOKENS if key != "tmax_s" and key not in tb.transient]
@@ -1154,26 +1239,6 @@ def validate_transient(tb: Testbench) -> None:
             (line,),
             f"analyses_by_rate[{rate:g}]",
             dict(times, tstop_s=tstop_by_rate.get(rate, times["tstop_s"])),
-        )
-
-
-def _validate_one_line(tb: Testbench, where: str, entry: str) -> None:
-    """Refuse an analysis entry that is more than one command line.
-
-    The deck carries each entry verbatim, so a line feed inside one starts a
-    second command there. The checks on a ``tran`` command split the entry
-    on whitespace and read its first command only: a second ``tran`` behind
-    a line break ran unchecked, and the results measured were its own
-    (issue #2051). A carriage return is refused with it (``has_line_break``).
-    Only a string can carry either one into the deck, so nothing else is
-    judged here.
-    """
-    if isinstance(entry, str) and has_line_break(entry):
-        raise ValueError(
-            f"{tb.directory / MANIFEST_NAME}: {where!r} entry {entry!r} holds a line "
-            "break -- the checks read an entry as one command line, so text after "
-            "the break would reach ngspice unchecked. Give each command its own "
-            "'analyses' entry; an 'analyses_by_rate' entry takes one command"
         )
 
 

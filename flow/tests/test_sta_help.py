@@ -34,7 +34,7 @@ GUIDE = REPO_ROOT / "flow" / "README.md"
 sys.path.insert(0, str(REPO_ROOT))
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _fixtures import PDK, RID, WHEN, help_text, prose  # noqa: E402
+from _fixtures import INPUT_SHA256, PDK, RID, WHEN, help_text, prose  # noqa: E402
 from flow import sta_tmds_encoder as sta  # noqa: E402
 
 
@@ -87,7 +87,9 @@ def render() -> str:
         for target, _freq in sta.TARGETS
         for corner in sta.CORNERS
     ]
-    return sta.render_record(RID, WHEN, PDK, "v0", results, 1000, 10, 5, [], False, "0123456789")
+    return sta.render_record(
+        RID, WHEN, PDK, "v0", results, 1000, 10, 5, [], False, "0123456789", INPUT_SHA256
+    )
 
 
 class HelpCommandReferenceTest(unittest.TestCase):

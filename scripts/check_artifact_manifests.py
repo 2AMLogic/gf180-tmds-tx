@@ -16,7 +16,9 @@ For every tracked ``manifests/artifacts/*.manifest.json``:
   entry's sha256 -- nothing that names a storage location;
 - no stored object's bytes are also committed: no tracked file sits at an
   entry's ``name`` path, and no tracked file has an entry's sha256;
-- the manifest text names no bucket or ARN (``s3://``, ``arn:aws:``).
+- no string in the manifest names a bucket, a URL or an ARN (``s3://``,
+  ``http(s)://``, ``arn:aws:``), in any letter case and however the JSON
+  escapes it.
 
 Every check that reads only the manifest is
 ``sim/harness/artifact_manifest.py``'s ``read_manifest``, which the writer

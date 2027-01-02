@@ -622,6 +622,31 @@ class CliTests(unittest.TestCase):
                     for key, entries in params.items():
                         self.assertIn(f"{key}={len(entries)}", err)
 
+    def test_off_rate_request_exits_one_before_either_table_even_when_the_report_matches(self):
+        for combinations in (
+            ((3.3, 742.5, 50.0),),
+            ((3.3, 742.5, 50.0), (3.3, 270.0, 45.0)),
+            ((3.3, 270.0, 50.0), (3.3, 742.5, 45.0)),
+        ):
+            with self.subTest(combinations=combinations):
+                self.request, points = _grid(("tt",), (27.0,), combinations)
+                self._collect(_report(_grid_corners(points)))
+                code, out, err = self._main(self.RECORD_ID)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("742.5 Mbps", err)
+                self.assertIn("270 Mbps", err)
+
+    def test_rate_changed_only_in_the_report_fails_coverage(self):
+        corners = _grid_corners(self.points)
+        corners[0]["params"]["rate_val"] = 742.5
+        self._collect(_report(corners))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"PROBLEM: missing point {self.points[0]}", out)
+        self.assertIn("PROBLEM: unexpected point ('tt', 27.0, 3.3, 742.5, 50.0)", out)
+        self.assertNotIn("50 % controls", out)
+        self.assertNotIn("Per duty slice", out)
+
     def test_error_envelope_reports_every_missing_point_without_a_table(self):
         self._collect({"status": "error", "error": {"code": "batch_no_capacity"}})
         code, out, err = self._main(self.RECORD_ID)

@@ -77,7 +77,7 @@ class _Pdk:
     model_lib = "/pdk/gf180mcuD/libs.tech/ngspice/sm141064.ngspice"
 
 
-def _yield_report(**overrides) -> dict:
+def _yield_report(*, n: int = 200, **overrides) -> dict:
     """A ``klt yield`` report for three measurements that would grade met."""
     measurements = []
     for spec in run_yield.MEASUREMENTS:
@@ -85,13 +85,13 @@ def _yield_report(**overrides) -> dict:
         mid = (limits["min"] + limits["max"]) / 2
         measurement = {
             "name": name,
-            "n": 200,
+            "n": n,
             "errored": 0,
             "inconclusive": 0,
             "limits": limits.copy(),
             "distribution": {"mean": mid, "stddev": 0.0, "min": mid, "max": mid},
             "sample_size": {"verdict": "sufficient", "required_n": 183},
-            "negative_control": {"verdict": "detected"},
+            "negative_control": {"verdict": "detected", "n": n, "errored": 0},
         }
         measurement.update(overrides.get(name, {}))
         measurements.append(measurement)
@@ -367,7 +367,7 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
         """``main(argv)`` over synthetic ``klt`` output: every corner's
         ``klt yield`` report carries ``usable`` draws of each measurement and
         would otherwise grade."""
-        report = json.dumps(_yield_report(**{m["name"]: {"n": usable} for m in run_yield.MEASUREMENTS}))
+        report = json.dumps(_yield_report(n=usable))
         with mock.patch.object(
             run_yield, "_run", side_effect=lambda klt, args: report if args[0] == "yield" else "{}\n"
         ) as klt_run:
@@ -400,7 +400,7 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
                     self.assertEqual(code, 1, out)
                     self.assertEqual(
                         out.count(f"{usable} usable samples, expected {written}"),
-                        len(run_yield.MEASUREMENTS) * corners,
+                        2 * len(run_yield.MEASUREMENTS) * corners,
                         out,
                     )
                     self.assertIn(f"FAIL: {corners} report(s) would not grade", out)
@@ -468,12 +468,27 @@ class ReportProblemTests(unittest.TestCase):
         self.assertEqual(run_yield.report_problems(report, 200), ["vcm_dc: sample_size.verdict 'insufficient'"])
 
     def test_undetected_control_is_a_problem(self):
-        report = _yield_report(itail_dc={"negative_control": {"verdict": "not_detected"}})
+        report = _yield_report(itail_dc={"negative_control": {"verdict": "not_detected", "n": 200}})
         self.assertEqual(run_yield.report_problems(report, 200), ["itail_dc: negative_control.verdict 'not_detected'"])
 
     def test_missing_control_is_a_problem(self):
         report = _yield_report(swing_dc={"negative_control": None})
         self.assertEqual(run_yield.report_problems(report, 200), ["swing_dc: negative_control.verdict None"])
+
+    def test_detected_control_still_requires_a_complete_campaign(self):
+        for draws, problem in (
+            ({"n": 100}, "100 usable samples, expected 200"),
+            ({"n": 201}, "201 usable samples, expected 200"),
+            ({}, "None usable samples, expected 200"),
+            ({"n": 200, "errored": 1}, "1 errored, 0 inconclusive draws"),
+            ({"n": 200, "inconclusive": 2}, "0 errored, 2 inconclusive draws"),
+        ):
+            with self.subTest(draws=draws):
+                report = _yield_report(swing_dc={"negative_control": {"verdict": "detected", **draws}})
+                self.assertEqual(
+                    run_yield.report_problems(report, 200),
+                    [f"swing_dc.negative_control: {problem}"],
+                )
 
     def test_errored_or_short_draw_is_a_problem(self):
         report = _yield_report(vcm_dc={"errored": 3, "inconclusive": 1, "n": 196})

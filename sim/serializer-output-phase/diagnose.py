@@ -231,11 +231,9 @@ class PadResult:
 def analyse_pad(wrdata: Path) -> PadResult:
     """Zero crossings, edge displacement and shortest pulse at the pad.
 
-    Only the time and the pad differential are read: the stimulus vectors
-    the deck saves after them are for a reader of the trace. Either one not
-    finite is refused. A NaN fails every comparison below, so one NaN voltage
-    would count a crossing on each side of itself and a NaN final time would
-    pass the span check.
+    Read only the time and pad differential, ignoring the trailing stimulus
+    vectors. Both values must be finite. A NaN voltage could hide a crossing
+    and a NaN final time would pass the span check.
     """
     samples = list(read_wrdata_rows(wrdata, 2, exact=False))
 
@@ -259,9 +257,8 @@ def analyse_pad(wrdata: Path) -> PadResult:
         if t1 < t_a or t0 >= t_b:
             continue
         a, b = v0 - threshold, v1 - threshold
-        if a == 0.0:
-            continue
-        if (a < 0.0) != (b < 0.0):
+        # Count arrival at the midpoint from either side, even for a touch.
+        if a < 0.0 <= b or a > 0.0 >= b:
             frac = -a / (b - a)
             crossings.append(t0 + frac * (t1 - t0))
 
