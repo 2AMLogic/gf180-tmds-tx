@@ -131,10 +131,10 @@ class SkewWiring(unittest.TestCase):
         self.assertEqual(sorted(self.bodies), sorted(PAIRS))
         for name, (ports, *cards) in self.bodies.items():
             self.assertEqual(ports[-2:], ["outp", "vd"], name)
-            loads = {card[1]: card[2:] for card in cards if card[0].startswith("c")}
+            loads = [card[1:] for card in cards if card[0].lower().startswith("c")]
             pads = {"outp", "outn", "outp_dum", "outn_dum"}
-            self.assertEqual(loads, {pad: ["0", "1p"] for pad in pads}, name)
-        self.assertFalse([line for line in self.top if line.startswith("c")])
+            self.assertCountEqual(loads, [[pad, "0", "1p"] for pad in pads], name)
+        self.assertFalse([line for line in self.top if line.lstrip().lower().startswith("c")])
 
     def test_a_swapped_pair_is_caught(self) -> None:
         caught = 0
