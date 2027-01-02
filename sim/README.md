@@ -584,8 +584,9 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   the PDK this repo pins (`sim/pdk.json`) whatever variant the image
   exports, and writes under the declared output the per-corner logs plus one
   `results.json` (every `PointResult`, the engine, PDK, image and runner
-  identity). Exit codes are the harness's: `0` pass, `1` a check failed,
-  `2` a point did not complete, `3` environment.
+  identity). A missing or invalid image manifest leaves `image` set to `{}`.
+  The harness exits with `0` for a pass, `1` for a failed check, `2` for an
+  incomplete point or `3` for an environment error.
 - **`record` runs on the submitting worker**, on the collected shard. It
   rebuilds the grid from the same testbench and refuses — writing nothing —
   unless the checkout is at the submitted commit (`RS_SOURCE_COMMIT`, never
@@ -593,6 +594,8 @@ python3 sim/run_spot_campaign.py record esd-clamp-cv \
   run's, the collected shard is the staged job (source tarball sha256), and
   every point has all required measurements. The recorder parses each log
   and checks its measurements against the point in `results.json` before upload.
+  It rejects repeated keys within any JSON object, even when the values
+  agree or a key uses a JSON escape.
   The terminal receipts must confirm the declared output and agree with the
   measurement verdict. That holds for every entry the submitter's
   `group.json` lists for the job, in whatever order it lists them. A
