@@ -139,6 +139,7 @@ from itertools import chain
 from pathlib import Path
 
 from . import REPO_ROOT
+from .artifact_manifest import sha256_of
 from .corners import (
     DEFAULT_CORNER_SET,
     DEFAULT_NOMINAL_SUPPLY_V,
@@ -236,11 +237,6 @@ def is_raw_measure(expr: str) -> bool:
     the form it is emitted in.
     """
     return expr.strip().upper().startswith("TRIG ")
-
-
-def _file_sha256(path: Path) -> str:
-    """SHA-256 hex digest of the file's bytes as they are on disk now (uncached)."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -383,15 +379,15 @@ class Testbench:
 
     @property
     def netlist_sha256(self) -> str:
-        return _file_sha256(self.netlist)
+        return sha256_of(self.netlist)
 
     @property
     def manifest_sha256(self) -> str:
-        return _file_sha256(self.directory / MANIFEST_NAME)
+        return sha256_of(self.directory / MANIFEST_NAME)
 
     @property
     def dut_sha256(self) -> str:
-        return "" if self.dut is None else _file_sha256(self.dut)
+        return "" if self.dut is None else sha256_of(self.dut)
 
     def direct_includes(
         self, *, dut_sha256: str | None = None, netlist_sha256: str | None = None
@@ -407,7 +403,7 @@ class Testbench:
         def capture(role: str, path: Path, digest: str | None) -> DirectInclude:
             if digest is None:
                 path = path.resolve()
-                digest = _file_sha256(path)
+                digest = sha256_of(path)
             return DirectInclude(role, path, digest)
 
         includes = []
