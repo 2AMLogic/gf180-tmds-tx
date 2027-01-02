@@ -2,7 +2,7 @@
   "schema_version": 1,
   "kind": "t1-attestation-inventory",
   "t1_item": 9,
-  "description": "Analog partition: every sim/<slug>/testbench fragment and manifest. cold_start is the harness entry point loading every manifest (no PDK/ngspice needed, so CI can run it); the PVT sweeps themselves need the pinned PDK and ngspice and are recorded append-only under sim/*/records/, they are NOT re-run by this attestation.",
+  "description": "Analog partition: every sim/<slug>/testbench fragment and manifest, and sim/harness/crossings.py, which holds the measurement formulas a manifest's input_pairs and crossings blocks expand to. cold_start is the harness entry point loading every manifest (no PDK/ngspice needed, so CI can run it); the PVT sweeps themselves need the pinned PDK and ngspice and are recorded append-only under sim/*/records/, they are NOT re-run by this attestation.",
   "testbenches": [
     "sim/cml-driver-duty-eye/testbench/duty_eye.spice",
     "sim/cml-driver-duty-eye/testbench/tb.json",
@@ -23,6 +23,7 @@
     "sim/final-mux-stdcell-skew/testbench/tb.json",
     "sim/final-mux-stdcell/testbench/final_mux_stdcell.spice",
     "sim/final-mux-stdcell/testbench/tb.json",
+    "sim/harness/crossings.py",
     "sim/pad-cap-budget/testbench/pad_cap_budget.spice",
     "sim/pad-cap-budget/testbench/pad_cap_dut.spice",
     "sim/pad-cap-budget/testbench/tb.json",
