@@ -23,6 +23,7 @@ import dataclasses
 import io
 import itertools
 import json
+import re
 import shlex
 import shutil
 import stat
@@ -1270,6 +1271,27 @@ def dataclasses_replace_checks(tb, checks):
     return dataclasses.replace(tb, checks=checks)
 
 
+def run_closure(request_path, *, ships_pdk=True):
+    """The ``environment.netlist_closure`` klt records for a submitted body
+    whose files it cannot name: the body, the files it includes in order,
+    then the files those include. An include left to the worker follows them
+    all with no digest. klt 0.10.0, 0.10.14 and 0.10.19 agree on this order."""
+    files = [request_path.with_name(json.loads(request_path.read_text())["netlist"])]
+    left_to_worker = []
+    for file in files:  # grows during the walk, which makes it breadth first
+        for target in re.findall(r'^\.include "(.+)"$', file.read_text(), re.MULTILINE):
+            path = file.parent / target
+            if "libs.tech" in path.parts and not (ships_pdk and path.is_file()):
+                left_to_worker.append(
+                    {"target": target, "sha256": None, "unhashed_reason": "env_var"}
+                )
+            elif path not in files:
+                files.append(path)
+    return [
+        {**entry, "path": None, "scope": "external"} for entry in recorded_closure(*files)
+    ] + left_to_worker
+
+
 class SweptCliTests(StubKlt, unittest.TestCase):
     """``run_corners.py --backend batch`` end to end against the stub: the
     batch backend's one record leg."""
@@ -1516,12 +1538,12 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         original = tb.netlist.read_bytes()
         launch = batch_mod._exec_klt
 
-        def submit(*args, **kwargs):
+        def submit(request_path, *args, **kwargs):
             try:
                 tb.netlist.write_bytes(original + b"\nCextra out 0 2p\n")
-                proc, transcript = launch(*args, **kwargs)
+                proc, transcript = launch(request_path, *args, **kwargs)
                 report = json.loads(proc.stdout)
-                report["environment"]["netlist_closure"] = recorded_closure(tb.netlist)
+                report["environment"]["netlist_closure"] = run_closure(request_path)
                 proc.stdout = json.dumps(report)
                 return proc, transcript
             finally:
@@ -1531,6 +1553,58 @@ class SweptCliTests(StubKlt, unittest.TestCase):
             run = self.cli("--subset-reason", self.REASON, tb=tb)
         self.assertEqual(tb.netlist.read_bytes(), original)
         self._assert_input_refused(run, f"testbench {tb.netlist}")
+
+    @unittest.skipUnless((SIM_DIR.parent / ".git").exists(), "needs a Git checkout")
+    def test_a_nested_backup_cannot_vouch_for_a_changed_unnamed_input(self):
+        """The changed file includes a copy of the expected bytes, and is
+        restored by copy before collection. The DUT's own nested include is
+        not a problem, whether or not klt ships the PDK include."""
+        with_dut, _ = dut_testbench(
+            self, dut_body='.include "cell.spice"\n.subckt dut_under_test\n.ends\n'
+        )
+        (with_dut.directory / "cell.spice").write_text("* cell\n")
+        pdk = metadata_pdk(self)
+        pdk.design_include.parent.mkdir(parents=True)
+        pdk.design_include.write_text("* design\n")
+        ignored = SIM_DIR / ".work"
+        ignored.mkdir(exist_ok=True)
+        launch = batch_mod._exec_klt
+
+        def submit(request_path, *args, **kwargs):
+            original = path.read_bytes()
+            if edited:
+                path.with_name("backup.spice").write_bytes(original)
+                path.write_text('.include "backup.spice"\n.param extra_load=0.01p\n')
+            proc, transcript = launch(request_path, *args, **kwargs)
+            report = json.loads(proc.stdout)
+            report["environment"]["netlist_closure"] = run_closure(request_path, ships_pdk=ships_pdk)
+            proc.stdout = json.dumps(report)
+            path.write_bytes(original)
+            return proc, transcript
+
+        benches = ((with_dut, "DUT"), (with_dut, "testbench"), (dc_testbench(self), "testbench"))
+        for (fixture, role), parent, ships_pdk, edited, mode in itertools.product(
+            benches, (None, ignored), (True, False), (True, False), ((), ("--no-write",))
+        ):
+            with (
+                self.subTest(
+                    role=role, dut=fixture is with_dut, ignored=parent is not None,
+                    ships_pdk=ships_pdk, edited=edited, mode=mode,
+                ),
+                tempfile.TemporaryDirectory(dir=parent) as directory,
+                mock.patch.object(batch_mod, "_exec_klt", side_effect=submit),
+            ):
+                tb = tb_mod.load(
+                    shutil.copytree(fixture.directory, Path(directory).resolve() / "testbench")
+                )
+                path = tb.dut if role == "DUT" else tb.netlist
+                run = self.cli("--subset-reason", self.REASON, *mode, tb=tb, pdk=pdk)
+                if edited:
+                    self._assert_input_refused(run, f"{role} ")
+                    self.assertIn("environment.netlist_closure[", run["err"])
+                else:
+                    self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+                    self.assertEqual(run["stored"], not mode)
 
     def test_a_symlink_at_collection_cannot_redirect_the_input_check(self):
         """A nested include can have the expected bytes while the file
@@ -1588,10 +1662,10 @@ class SweptCliTests(StubKlt, unittest.TestCase):
             "undecodable": original + b"* \xff\n",
         }
 
-        def submit_then_restore(*args, **kwargs):
-            proc, transcript = launch(*args, **kwargs)
+        def submit_then_restore(request_path, *args, **kwargs):
+            proc, transcript = launch(request_path, *args, **kwargs)
             report = json.loads(proc.stdout)
-            report["environment"]["netlist_closure"] = recorded_closure(tb.netlist)
+            report["environment"]["netlist_closure"] = run_closure(request_path)
             proc.stdout = json.dumps(report)
             tb.netlist.write_bytes(original)
             return proc, transcript

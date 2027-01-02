@@ -243,6 +243,9 @@ class SpiceInputs:
 #: as the envelope body's provenance lines and ``verify``'s problems name it.
 DUT_ROLE = "DUT"
 FRAGMENT_ROLE = "testbench"
+#: The PDK's design include, which a batch body names before the bench's own
+#: files. It only places them in a report's closure and is never required.
+PDK_ROLE = "PDK"
 
 
 @dataclass(frozen=True)

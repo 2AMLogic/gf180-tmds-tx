@@ -90,7 +90,15 @@ from .runner import (
     _prepare_options,
     _rate_note,
 )
-from .testbench import DUT_ROLE, DirectInclude, Testbench, digest_and_netlist, is_finite_number
+from .testbench import (
+    DUT_ROLE,
+    PDK_ROLE,
+    DirectInclude,
+    Testbench,
+    _file_sha256,
+    digest_and_netlist,
+    is_finite_number,
+)
 
 KLT = os.environ.get("KLT_BIN", "klt")
 #: Seconds `klt sim` waits for fleet capacity per submit (host rule: every
@@ -1044,15 +1052,21 @@ def include_problems(
       path is a problem whatever it says, since two entries cannot both
       describe the one file the run opened;
     - a file outside the checkout, which a report gives no path, by an
-      ``external`` entry carrying its digest;
+      ``external`` entry carrying its digest at the position of that include;
     - a Git-ignored file of the checkout (``DirectInclude.ignored``, set only
       by a batch leg) by either form, since klt releases differ: the first
       rule applies if any entry names its path, otherwise the second.
 
-    Entry order is not compared and other entries are not problems: the
-    closure starts with the body and lists whatever the DUT includes in
-    turn. A report with no closure list proves nothing about either input.
-    Envelope verification always requires the list.
+    Position is what identifies an unnamed file. klt lists the body, then
+    the files the body includes in order, then anything they include. So a
+    nested file holding the expected bytes cannot vouch for a direct include
+    that changed. ``includes`` is in body order. A leading ``PDK_ROLE`` entry
+    takes a position only if the closure lists its digest there: klt moves an
+    include the worker resolves to the end, without a digest.
+
+    The order of named entries is not compared and other entries are not
+    problems. A report with no closure list proves nothing about either
+    input. Envelope verification always requires the list.
 
     Nothing is opened here. A path in the report is compared, never read.
     """
@@ -1060,7 +1074,12 @@ def include_problems(
     closure = environment.get("netlist_closure") if isinstance(environment, dict) else None
     entries = [e for e in closure if isinstance(e, dict)] if isinstance(closure, list) else None
     problems = []
-    for include in includes:
+    inputs = list(includes)
+    first = 1  # entry 0 is the body
+    if inputs and inputs[0].role == PDK_ROLE:
+        pdk = inputs.pop(0)
+        first += any(e.get("sha256") == pdk.sha256 for e in (entries or ())[1:2])
+    for position, include in enumerate(inputs, first):
         path = include.repo_path
         named = [] if path is None else [e for e in entries or () if e.get("path") == path]
         subject = f"{record_id}: {include.role} {path or include.path}"
@@ -1074,12 +1093,13 @@ def include_problems(
                 entry.get("path", "") is None  # present and null, as klt sim writes it
                 and entry.get("scope") == CLOSURE_EXTERNAL
                 and entry.get("sha256") == include.sha256
-                for entry in entries
+                for entry in entries[position : position + 1]
             ):
                 kind = "file outside the checkout" if path is None else "Git-ignored file"
                 problems.append(
-                    f"{subject}: no {CLOSURE_EXTERNAL!r} environment.netlist_closure entry"
-                    f" has sha256 {include.sha256}, the digest of this {kind}"
+                    f"{subject}: environment.netlist_closure[{position}] is not an"
+                    f" {CLOSURE_EXTERNAL!r} entry with sha256 {include.sha256},"
+                    f" the digest of this {kind}"
                 )
         else:
             if len(named) != 1:
@@ -1413,14 +1433,16 @@ def _git_ignored(path: Path) -> bool:
     return result is not None and result.returncode == 0
 
 
-def _prepare_includes(tb: Testbench, dut: PreparedDut) -> tuple[DirectInclude, ...]:
-    """The direct includes every reply of a leg is held to, from one read of
-    the fragment, each checkout file marked when Git ignores it.
+def _prepare_includes(tb: Testbench, pdk: Pdk, dut: PreparedDut) -> tuple[DirectInclude, ...]:
+    """The direct includes every reply of a leg is held to, in body order,
+    each checkout file of the bench marked when Git ignores it. The PDK's
+    design include leads when this host has the file; without it klt can
+    only leave that include to the worker.
 
-    That read must still hold the text ``load`` validated, read by the same
-    rule. Otherwise an edit made before it and undone during the run would
-    pass both later checks: the reply agrees with this digest, and
-    publication compares the restored file with the loaded text
+    The fragment is read once. That read must still hold the text ``load``
+    validated, read by the same rule. Otherwise an edit made before it and
+    undone during the run would pass both later checks: the reply agrees with
+    this digest, and publication compares the restored file with the loaded text
     (``report.capture_unchanged_inputs``).
     """
     changed = (
@@ -1434,7 +1456,11 @@ def _prepare_includes(tb: Testbench, dut: PreparedDut) -> tuple[DirectInclude, .
         raise BatchError(f"{changed}\n{exc}") from exc
     if text != tb.netlist_text:
         raise BatchError(changed)
-    return tuple(
+    design = pdk.design_include
+    leading = (
+        (DirectInclude(PDK_ROLE, design, _file_sha256(design)),) if design.is_file() else ()
+    )
+    return leading + tuple(
         replace(
             include,
             ignored=include.repo_path is not None and _git_ignored(include.path),
@@ -1498,7 +1524,7 @@ def run_swept(
         tb, dut=tb.dut.resolve() if tb.dut is not None else None, netlist=tb.netlist.resolve()
     )
     dut = _prepare_dut(tb)
-    includes = _prepare_includes(tb, dut)
+    includes = _prepare_includes(tb, pdk, dut)
     if pdk_version is None:
         pdk_version = pdk.version
     completed: list[_CompletedRequest] = []
