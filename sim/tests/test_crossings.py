@@ -8,8 +8,7 @@ Two kinds of test:
 * **Expansion** (no ngspice): what each block turns into, what the loader
   does with it, and what the two standard-cell final-mux benches declare.
 * **Arithmetic** (needs ``ngspice``; skipped without it, no PDK either way):
-  the expanded ``input_pairs`` expressions are run on pulse pairs whose skew,
-  edge time and crossing counts are set in the deck.
+  pad crossings on synthetic samples and input skew on programmed pulses.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from _harness_fixtures import load_testbench, make_temp_dir  # noqa: E402
+from _harness_fixtures import load_testbench, make_point, make_temp_dir  # noqa: E402
 from harness import klt_envelope as klt  # noqa: E402
 from harness import runner as runner_mod  # noqa: E402
 from harness.crossings import (  # noqa: E402
@@ -38,6 +37,7 @@ from harness.crossings import (  # noqa: E402
     expand_input_pairs,
     slot_checks,
 )
+from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb  # noqa: E402
 
 BLOCK = {"gate": "v(g)", "ui": "v(tui)", "slots": 26, "signals": {"a": "v(vd)"}}
@@ -156,6 +156,13 @@ class CrossingsExpandTests(unittest.TestCase):
         # ngspice's evaluation time doubles with each nested min() level.
         self.assertLessEqual(_min_depth(expand(BLOCK, "tb.json")["xmin_a"]), 5)
 
+    def test_each_slot_interpolates_once_without_searching_past_the_previous_time(self):
+        measures = expand(BLOCK, "tb.json")
+        for k in range(1, BLOCK["slots"] + 1):
+            expr = measures[f"xt{k}_a"]
+            self.assertNotRegex(expr, r"m_xt\d+_")
+            self.assertEqual(expr.count("time[1,length(time)-1]"), 1)
+
     def test_every_measurement_is_one_line_without_redirection(self):
         for expr in expand(BLOCK, "tb.json").values():
             self.assertNotRegex(expr, r"[<>\n]")
@@ -204,10 +211,11 @@ class CrossingsExpandTests(unittest.TestCase):
             with self.subTest(block=block):
                 self.assertEqual(list(expand(block, "tb.json")), list(expand(BLOCK, "tb.json")))
         measures = expand({**BLOCK, "signals": {"a": node}}, "tb.json")
+        a, b = f"{node}[0,length(time)-2]", f"{node}[1,length(time)-1]"
         self.assertEqual(
             measures["xn_a"],
-            f"mean((abs((({node}[1,length(time)-1] gt m_xthr_a)"
-            f"-({node}[0,length(time)-2] gt m_xthr_a)))"
+            f"mean(((({a} lt m_xthr_a)*({b} ge m_xthr_a)"
+            f"+({a} gt m_xthr_a)*({b} le m_xthr_a))"
             "*(v(g)[1,length(time)-1] gt 0.5)))*(length(time)-1)",
         )
 
@@ -227,6 +235,81 @@ class CrossingsExpandTests(unittest.TestCase):
                     )
             with self.subTest(input_pairs=probe), self.assertRaises(ValueError):
                 expand_input_pairs(_pairs(gate=probe), "tb.json")
+
+
+@unittest.skipUnless(shutil.which("ngspice"), "ngspice is not installed")
+class CrossingsArithmeticTests(unittest.TestCase):
+    def check_crossings(self, samples, times, *, gate=None, slots=4):
+        """One sample per 1 ns UI. Check every slot against the expected times in UI."""
+        manifest = {
+            "netlist": "frag.spice",
+            "measure": {"samples": "length(time)"},
+            "crossings": {**BLOCK, "slots": slots, "check_slots": True},
+        }
+        tb = load_testbench(self, manifest)
+        if gate is None:
+            gate = [1] * len(samples)
+        deck = [
+            "Synthetic pad crossings", ".control", "set numdgt=15",
+            f"let time = vector({len(samples)})*1n", "let v(tui) = 1",
+            "compose v(g) values " + " ".join(map(str, gate)),
+            "compose v(vd) values " + " ".join(f"({v})" for v in samples),
+            *runner_mod._control_commands(tb).measure,
+            "quit", ".endc", ".end",
+        ]
+        run = subprocess.run(
+            ["ngspice", "-n", "-b"], input="\n".join(deck) + "\n",
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        m = runner_mod.parse_measurements(run.stdout)
+        self.assertEqual(m.keys(), tb.measure.keys(), run.stdout + run.stderr)
+        self.assertEqual(m["samples"], len(samples))
+        self.assertAlmostEqual(m["xn_a"], len(times))
+        # Grade the full arrival count, even when the last arrival has no slot.
+        result = runner_mod.PointResult(point=make_point(), status="ok", measurements=m)
+        verdict = evaluate_results(tb, [result])
+        self.assertEqual(verdict["status"], "fail" if len(times) > slots else "pass")
+        for k in range(1, slots + 1):
+            if k <= len(times):
+                self.assertAlmostEqual(m[f"xt{k}_a"] * 1e9, times[k - 1])
+            else:
+                self.assertGreaterEqual(m[f"xt{k}_a"], 1)
+        stored = times[:slots]
+        if len(stored) >= 2:
+            self.assertAlmostEqual(m["xmin_a"], min(b - a for a, b in zip(stored, stored[1:])))
+        else:
+            # Two consecutive missing slots give the one-second sentinel.
+            self.assertAlmostEqual(m["xmin_a"] * 1e-9, 1)
+        return m
+
+    def test_touch_counts_on_arrival_in_either_polarity(self):
+        for sign in (1, -1):
+            samples = [sign * v for v in (-0.5, 0, -0.5, 0.5, 0.5, 0.5, -0.5)]
+            for slots in (2, 3, 4):
+                with self.subTest(sign=sign, slots=slots):
+                    m = self.check_crossings(samples, [1, 2.5, 5.5], slots=slots)
+                    self.assertAlmostEqual(m["xoff_a"], 0)
+                    self.assertAlmostEqual(m["xdisp_a"], 0.5)
+
+    def test_plateau_counts_only_its_first_sample(self):
+        self.check_crossings([5, 3, 3, 3, 5, 1, 3, 3, 1], [1, 4.5, 6])
+
+    def test_gate_selects_the_completing_sample_at_both_boundaries(self):
+        # Touches at 1 and 5 UI and the final high sample are outside the window.
+        m = self.check_crossings([-1, 0, -1, 1, -1, 0, 2], [2.5, 3.5], gate=[0, 0, 0, 1, 1, 0, 0])
+        self.assertAlmostEqual(m["xdisp_a"], 0)
+        self.check_crossings([2, 0, 2, 0, -2, 0, -2], [3], gate=[0, 0, 1, 1, 1, 0, 0])
+
+    def test_flat_signal_leaves_all_slots_empty(self):
+        self.check_crossings([2, 2, 2, 2], [])
+
+    def test_non_crossing_pairs_cannot_extrapolate_before_an_earlier_crossing(self):
+        m = self.check_crossings([-4, 4, 4, 2, 3, -1, -4], [0.5, 4.75])
+        self.assertAlmostEqual(m["xdisp_a"], 0.25)
+
+    def test_overflow_affects_count_and_displacement_but_not_shortest_pulse(self):
+        m = self.check_crossings([-1, 1, 1, 1, -1, 0, -1], [0.5, 3.5, 5], slots=2)
+        self.assertAlmostEqual(m["xdisp_a"], 0.5)
 
 
 class SlotChecksTests(unittest.TestCase):

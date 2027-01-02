@@ -1,11 +1,9 @@
 """Threshold-crossing measurements: pad crossings and complementary input
 pairs (issues #998, #2086).
 
-Both blocks here turn a manifest declaration into ordinary expression
-measurements that every backend evaluates, and both are built on the same two
-expressions over adjacent solver samples: the signed step across a threshold
-(:func:`_step`) and the crossing time interpolated between the two samples
-(:func:`_when`).
+Both blocks turn a manifest declaration into ordinary expression measurements
+that every backend evaluates. Pad crossings count arrivals at the midpoint
+from either side. Input pairs use signed steps across half the supply.
 
 ## The ``crossings`` block: count, edge displacement, shortest pulse
 
@@ -29,8 +27,9 @@ For every signal tag ``X`` the block expands to:
 ``xpp_X``
     The signal's peak-to-peak excursion inside the window.
 ``xn_X``
-    The number of threshold crossings. A crossing belongs to the window when
-    the sample that completes it does.
+    The number of threshold crossings. Reaching the threshold counts once,
+    even for a touch or a plateau. A crossing belongs to the window when the
+    sample that completes it does.
 ``xoff_X``
     The first crossing's position against the bit grid ``k*UI``, in UI,
     wrapped to [-0.5, 0.5). It is the reference displacement is taken from,
@@ -42,8 +41,8 @@ For every signal tag ``X`` the block expands to:
     samples; one second or more when there is no such crossing.
 ``xmin_X``
     The shortest interval between consecutive crossings among the first
-    ``slots``, in UI (at least 1e9 when there are fewer than two). A signal
-    with ``xn_X`` above ``slots`` has crossings this figure did not see.
+    ``slots``, in UI (at least one second in UI when there are fewer than two).
+    A signal with ``xn_X`` above ``slots`` has crossings this figure did not see.
 
 ``gate``, ``ui`` and every signal are each one probe: ``v(...)`` with no
 parenthesis inside it and nothing before or after it. The expansion appends
@@ -174,6 +173,24 @@ def _when(sig: str, thr: str) -> str:
     )
 
 
+def _pad_crossings(sig: str, thr: str) -> tuple[str, str]:
+    """The arrival indicator and interpolated time for each sample pair."""
+    a, b = f"{sig}{_TAIL}", f"{sig}{_HEAD}"
+    # Only the completing sample can equal the threshold. Leaving it never
+    # counts, whichever side the signal returns to (issue #2143).
+    rising = f"({a} lt {thr})*({b} ge {thr})"
+    falling = f"({a} gt {thr})*({b} le {thr})"
+    arrival = f"({rising}+{falling})"
+    span = f"({b}-{a})"
+    # Keep every time in its own pair. A non-arrival takes the left endpoint,
+    # including on a flat segment where the divisor would otherwise be zero.
+    when = (
+        f"(time{_TAIL}+({thr}-{a})*(time{_HEAD}-time{_TAIL})*{arrival}"
+        f"/({span}+({span} eq 0)))"
+    )
+    return arrival, when
+
+
 def _min_of(terms: list[str]) -> str:
     """``min`` over ``terms`` as a balanced tree. ngspice's evaluation time
     for a chain of nested two-argument ``min`` calls doubles with each level,
@@ -246,16 +263,17 @@ def expand(block: object, where: str) -> dict[str, str]:
         hi = f"vecmax({sig}*({gate} gt 0.5)-100*({gate} le 0.5))"
         lo = f"vecmin({sig}*({gate} gt 0.5)+100*({gate} le 0.5))"
         thr = f"m_xthr_{tag}"
-        mask = f"(abs({_step(sig, thr)})*{inside})"
-        when = _when(sig, thr)
+        arrival, when = _pad_crossings(sig, thr)
+        mask = f"({arrival}*{inside})"
         measures[f"xthr_{tag}"] = f"0.5*({hi}+{lo})"
         measures[f"xpp_{tag}"] = f"{hi}-{lo}"
         measures[f"xn_{tag}"] = f"mean({mask})*(length(time)-1)"
+        # ngspice avg is a running mean. Multiply by the number of pairs so
+        # far to count arrivals, allowing half a step for roundoff. Once the
+        # count reaches k, no later pair can have an earlier time.
+        count = f"(avg({mask})*(vector(length(time)-1)+1))"
         for k in range(1, slots + 1):
-            after = f"(1*({when} gt m_xt{k - 1}_{tag}))" if k > 1 else "1"
-            measures[f"xt{k}_{tag}"] = (
-                f"vecmin({when}+{_MISSING}*(1-{mask}*{after}))"
-            )
+            measures[f"xt{k}_{tag}"] = f"vecmin({when}+{_MISSING}*({count} lt {k - 0.5}))"
         grid = f"m_xt1_{tag}/{ui}"
         measures[f"xoff_{tag}"] = f"{grid}-floor({grid}+0.5)"
         rel = f"({when}/{ui}-m_xoff_{tag})"

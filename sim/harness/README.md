@@ -780,14 +780,16 @@ flat, and this catches that instead of reporting a suspiciously perfect result.
 `crossings` (issue #998) counts a signal's threshold crossings inside a gate
 window and reports the peak-to-peak edge displacement from the bit grid and
 the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
-ordinary `measure` expressions. `harness/crossings.py` documents the block
-and every name it expands to.
+ordinary `measure` expressions. A sample that reaches or passes the midpoint
+from either side counts once if the gate is high at that sample. Staying at
+the midpoint or leaving it adds no crossing. `harness/crossings.py` documents
+each measurement.
 
-The count `xn_X` covers the whole window, but the shortest pulse `xmin_X`
-uses only the first `slots` crossings. In issue #2085, cutting the search
-from 26 slots to 2 left the hand-written maxima at 26. The bench passed
-with a reported shortest pulse of 2.958 UI when the shortest pulse in
-the window was 0.959 UI.
+The count `xn_X` and displacement `xdisp_X` use all arrivals in the window.
+The shortest pulse `xmin_X` uses only the first `slots` arrivals in sample
+order. In issue #2085, cutting the search from 26 slots to 2 left the
+hand-written maxima at 26. The bench passed with a reported shortest
+pulse of 2.958 UI when the shortest pulse in the window was 0.959 UI.
 
 Set `"check_slots": true` to keep the limit in sync with the search depth.
 The loader adds `xn_X: {"max": <slots>}` for each signal in order, ahead
