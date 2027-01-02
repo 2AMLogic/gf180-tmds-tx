@@ -135,6 +135,7 @@ from .corners import (
     DEFAULT_NOMINAL_SUPPLY_V,
     DEFAULT_SUPPLY_TOLERANCE,
     DEFAULT_TEMPERATURES_C,
+    supply_points,
 )
 from .crossings import expand as expand_crossings
 from .crossings import expand_input_pairs
@@ -478,6 +479,21 @@ def is_finite_number(value: object) -> bool:
         return math.isfinite(value)
     except OverflowError:  # an integer too large to convert to a float
         return False
+
+
+def finite_float(value: object, *, field: str = "value") -> float:
+    """Read a finite number or numeric string for a supply or declared time.
+
+    Only strings get converted before the number check. Converting a JSON
+    boolean first would turn it into a valid-looking 0.0 or 1.0.
+    """
+    try:
+        number = float(value) if isinstance(value, str) else value
+    except ValueError:
+        number = None
+    if not is_finite_number(number):
+        raise ValueError(f"{field} must be a finite number, got {value!r}")
+    return float(number)
 
 
 def _sweep(values: object, name: str, path: Path, *, allow_empty: bool = False) -> tuple:
@@ -885,6 +901,10 @@ def load(
             f"{type(params).__name__}"
         )
 
+    supply = {
+        key: finite_float(manifest[key], field=f"{manifest_path}: {key!r}")
+        for key in ("nominal_supply_v", "supply_tolerance") if key in manifest
+    }
     tb = Testbench(
         directory=directory,
         name=manifest.get("name", directory.parent.name),
@@ -898,8 +918,6 @@ def load(
         # text is copied verbatim into the record: sim/README.md wants the
         # justification *on the record*, not merely in a shell history.
         subset_reason=manifest.get("subset_reason", ""),
-        nominal_supply_v=float(manifest.get("nominal_supply_v", DEFAULT_NOMINAL_SUPPLY_V)),
-        supply_tolerance=float(manifest.get("supply_tolerance", DEFAULT_SUPPLY_TOLERANCE)),
         corners=tuple(manifest.get("corners", (DEFAULT_CORNER_SET,))),
         analyses_by_rate=_rate_map(
             manifest.get("analyses_by_rate", {}), "analyses_by_rate", manifest_path
@@ -913,7 +931,15 @@ def load(
         rates_mbps=_rates(manifest.get("rates_mbps", []), manifest_path),
         transient=_mapping(manifest.get("transient", {}), manifest_path),
         manifest_digest=manifest_digest,
+        **supply,
     )
+    # Check explicit settings with the bench's defaults even when a later
+    # CLI override would mask a rail that overflows (issue #2145).
+    if supply:
+        try:
+            supply_points(tb.nominal_supply_v, tb.supply_tolerance)
+        except ValueError as exc:
+            raise ValueError(f"{manifest_path}: {exc}") from exc
     # Omitted lists keep their dataclass defaults.
     if "analyses" in manifest:
         tb.analyses = _line_list(manifest["analyses"], "analyses", manifest_path)
@@ -1193,14 +1219,7 @@ def validate_transient(tb: Testbench) -> None:
 
     def declared_seconds(key: str, value: object) -> float:
         # Keep numeric strings and the original rate keys intact for provenance.
-        if isinstance(value, str):
-            value = float(value)
-        if not is_finite_number(value):
-            raise ValueError(
-                f"{tb.directory / MANIFEST_NAME}: 'transient.{key}' must be finite seconds, "
-                f"got {value!r}"
-            )
-        return value
+        return finite_float(value, field=f"{tb.directory / MANIFEST_NAME}: 'transient.{key}'")
 
     times = {
         key: declared_seconds(key, tb.transient[key])

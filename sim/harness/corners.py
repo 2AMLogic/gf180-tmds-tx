@@ -49,6 +49,7 @@ grammar is unchanged from the source harness in that case.
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -245,14 +246,20 @@ def supply_points(
     nominal_v: float = DEFAULT_NOMINAL_SUPPLY_V,
     tolerance: float = DEFAULT_SUPPLY_TOLERANCE,
 ) -> list[float]:
-    """Nominal supply and its +/- tolerance rails, low to high."""
-    if tolerance <= 0:
-        return [round(nominal_v, 6)]
-    return [
-        round(nominal_v * (1.0 - tolerance), 6),
-        round(nominal_v, 6),
-        round(nominal_v * (1.0 + tolerance), 6),
-    ]
+    """Nominal supply and its +/- tolerance rails, low to high.
+
+    Two finite inputs can still overflow when multiplied. Check the
+    actual voltages before rounding, including on a preview.
+    """
+    rails = (nominal_v,) if tolerance <= 0 else (
+        nominal_v * (1.0 - tolerance), nominal_v, nominal_v * (1.0 + tolerance)
+    )
+    if not math.isfinite(tolerance) or not all(map(math.isfinite, rails)):
+        raise ValueError(
+            f"'nominal_supply_v'={nominal_v!r} and 'supply_tolerance'={tolerance!r} "
+            "must produce finite supply rails"
+        )
+    return [round(v, 6) for v in rails]
 
 
 def format_corner_id(process: str, temp_c: float, vdd: float) -> str:
