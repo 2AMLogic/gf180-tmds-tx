@@ -23,6 +23,8 @@ import dataclasses
 import io
 import itertools
 import json
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -39,6 +41,8 @@ for _dir in (SIM_DIR, TESTS_DIR):
 from _harness_fixtures import (  # noqa: E402
     LEGACY_SOURCES,
     NAMED_SOURCES,
+    PASTE_DIRECTORIES,
+    PASTE_SHELLS,
     counted_byte_reads,
     counted_sources_reads,
     dc_testbench,
@@ -47,9 +51,11 @@ from _harness_fixtures import (  # noqa: E402
     frozen_clock,
     grid_of,
     install_fake_klt,
+    logged_commands,
     make_point,
     make_temp_dir,
     metadata_pdk,
+    pasted_argv,
     per_rate_testbench,
     run_cli,
     transient_testbench,
@@ -450,6 +456,20 @@ class StubKlt:
         counter = Path(f"{self.modes}.{stem}.submits")
         return len(counter.read_text()) if counter.exists() else 0
 
+    @contextlib.contextmanager
+    def recorded_submits(self):
+        """Every submit made while open, in order, as the ``(process,
+        transcript)`` the launcher returned: ``process.args`` is the
+        argument list the stub was started with."""
+        launch, seen = batch_mod._exec_klt, []
+
+        def record(*args, **kwargs):
+            seen.append(launch(*args, **kwargs))
+            return seen[-1]
+
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=record):
+            yield seen
+
 
 class SweptLegTests(StubKlt, unittest.TestCase):
     """``run_swept`` against the stub: what comes back is a record's points."""
@@ -504,7 +524,7 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         logs = sorted(p.name for p in (self.tmp / "logs").iterdir())
         self.assertEqual(logs, sorted(f"{p.corner_id}.log" for p in self.points))
         log = (self.tmp / "logs" / f"{self.points[0].corner_id}.log").read_text()
-        self.assertIn(f"$ {self.klt} sim ", log)
+        self.assertIn(f"$ {shlex.quote(str(self.klt))} sim ", log)
         self.assertIn(" --wait-for-capacity 600 --format json -o ", log)
         self.assertNotIn("--resume", log)
         self.assertIn("exit=0\n--- stderr ---\nklt sim: batch job job-swept-0: submitted\n\n--- report corner ---\n", log)
@@ -860,7 +880,7 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual([r.status for r in results], ["ok"] * 24)
         self.assertEqual({r.job_id for r in results}, {"job-swept-0", "job-swept-1", "job-swept-2"})
         log = (self.tmp / "logs" / f"{self.points[-1].corner_id}.log").read_text()
-        self.assertEqual(log.count("$ " + str(self.klt) + " sim "), 2)
+        self.assertEqual(log.count("$ " + shlex.quote(str(self.klt)) + " sim "), 2)
         self.assertIn("=== resume after 8 corner(s) that never ran ===\n", log)
         self.assertIn("exit=4\n", log)
         self.assertIn(" --resume\nexit=0\n", log.split("=== resume", 1)[1])
@@ -994,6 +1014,70 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertEqual(self.submits(), 2)
         self.assertEqual(decode.call_count, 2)
         self.assertTrue((self.tmp / "work" / "swept.no-report.log").exists())
+
+    def test_every_kept_command_line_reaches_a_shell_as_the_arguments_launched(self):
+        """Issue #2101: the launcher's returned transcript, a corner's log
+        and a request's no-report log show one ``$ `` line per submit, and
+        each is copied into a shell -- the ``--resume`` line of a leg that
+        lost a shard first of all. Joined with bare spaces, a directory
+        named ``eye[1]`` was a pattern that named the request and the
+        output directory of the leg in ``eye1`` beside it, and a space made
+        one path two arguments. Every line is the launched argument list
+        quoted, so either shell hands back what the stub was started with."""
+        base = make_temp_dir(self)
+        points = grid_of(self.tb, corners=["tt"], temperatures_c=[27.0])
+        refusal = "=== resubmit {} of 3 after capacity refusal [batch_no_capacity] ===\n"
+        for (name, neighbour), (mode, error, separators) in itertools.product(
+            PASTE_DIRECTORIES,
+            (
+                (LOST, None, ["", "=== resume after 6 corner(s) that never ran ===\n"]),
+                (REFUSED, batch_mod.CapacityRefused, [""] + [refusal.format(n) for n in (1, 2, 3)]),
+            ),
+        ):
+            with self.subTest(directory=name, mode=mode):
+                self.tmp = base / mode / name
+                self.tmp.mkdir(parents=True)
+                self.install_stub()
+                self.set_modes({"swept": mode})
+                with self.recorded_submits() as seen:
+                    if error is None:
+                        self.run_leg(points=points, log_dir=self.tmp / "logs")
+                    else:
+                        with self.assertRaises(error):
+                            self.run_leg(points=points, log_dir=self.tmp / "logs")
+                submit = [
+                    str(self.klt), "sim", str(self.tmp / "work" / "swept.request.json"), "--backend", "batch",
+                    "--wait-for-capacity", "600", "--format", "json", "-o", str(self.tmp / "work" / "swept.out"),
+                ]
+                launched = [list(proc.args) for proc, _ in seen]
+                self.assertEqual(
+                    launched, [submit, submit + ["--resume"]] if mode == LOST else [submit] * 4
+                )
+                if neighbour:
+                    # What a leg beside this one leaves for the pattern to find.
+                    shutil.copytree(self.tmp, self.tmp.with_name(neighbour))
+                returned = [transcript for _, transcript in seen]
+                for transcript in returned:
+                    self.assertEqual(len(logged_commands(transcript)), 1)
+                    self.assertIn("\n--- stdout ---\n", transcript)
+                logs = {log.name: log.read_text() for log in (self.tmp / "logs").iterdir()}
+                if mode == LOST:
+                    self.assertEqual(sorted(logs), sorted(p.log_name for p in points))
+                    self.assertFalse(any("--- stdout ---" in log for log in logs.values()))
+                else:
+                    # The reportless log is the returned transcripts, each
+                    # behind the line saying why it was submitted again.
+                    self.assertEqual(
+                        logs, {"swept.no-report.log": "".join(map("".join, zip(separators, returned)))}
+                    )
+                # One line per submit in every log, the line the launcher returned.
+                commands = [command for transcript in returned for command in logged_commands(transcript)]
+                for log in logs.values():
+                    self.assertEqual(logged_commands(log), commands)
+                    for separator in separators:
+                        self.assertIn(separator, log)
+                for shell in PASTE_SHELLS:
+                    self.assertEqual([pasted_argv(shell, command, base) for command in commands], launched, shell)
 
     def test_a_missing_klt_is_a_batch_error_and_never_a_local_run(self):
         with mock.patch("subprocess.run", wraps=subprocess.run) as run, self.assertRaisesRegex(
@@ -1438,11 +1522,56 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         # IDs belong in the diagnostic and transcript, never in a path.
         for index, report_id in ((1, "tt/unit-0"), (3, "../unit-2")):
             log = (log_dir / f"swept-2.unmapped-{index}.log").read_text()
-            self.assertEqual(log.count(f"$ {self.klt} sim "), 2)
+            self.assertEqual(log.count(f"$ {shlex.quote(str(self.klt))} sim "), 2)
             self.assertIn(" --resume\nexit=4\n", log)
             self.assertIn(f'"corner_id": "{report_id}"', log)
             self.assertIn('"code": "lost_shard"', log)
             self.assertIn(f'"shard_map": "{shard_map}"', log)
+
+    def test_a_copied_resume_line_keeps_its_own_request_beside_a_matching_work_directory(self):
+        """Issue #2101: two legs started at one instant share a record id,
+        so with one's work directory under ``eye1`` and the other's beside
+        it under ``eye[1]`` they keep requests of one name at the same
+        depth. These are the two #900 legs
+        (``sim/clamp-diode-charge-step/README.md``): SS at -40 C, then TT at
+        27 C, which loses its shards and is resumed. Each ``--resume`` line
+        the TT leg logged, copied into a shell unquoted, was a pattern: it
+        named the -40 C request and that leg's output directory."""
+        leg = ("--no-write", "--stage-models", "--supply-tol", "0", "--rates", "270", "742.5", "--timeout", "900")
+        with frozen_clock():
+            run = self.cli(*leg, "--corners", "ss", "--temps", "-40", "--supply", "2.97", scratch=self.tmp / "eye1")
+            self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+            self.set_modes({"swept-1": LOST, "swept-2": LOST})
+            with self.recorded_submits() as seen:
+                run = self.cli(*leg, "--corners", "tt", "--temps", "27", "--supply", "3.30", scratch=self.tmp / "eye[1]")
+            self.assertEqual(run["code"], cli_mod.EXIT_OK, run["err"])
+        launched = [list(proc.args) for proc, _ in seen]
+        self.assertEqual([argv[-1] == "--resume" for argv in launched], [False, True] * 2)
+        [work] = (self.tmp / "eye[1]" / "work").glob("*/*")
+        # The neighbour kept the same names at the same depth.
+        self.assertTrue((self.tmp / "eye1" / work.relative_to(self.tmp / "eye[1]") / "swept-1.request.json").is_file())
+        # One request per rate window, in the order ``--rates`` lists them.
+        logs = {
+            "tt_27c_3.30v_270mbps.log": ("swept-1", launched[:2]),
+            "tt_27c_3.30v_742p5mbps.log": ("swept-2", launched[2:]),
+        }
+        self.assertEqual(sorted(p.name for p in work.glob("*.log")), sorted(logs))
+        for name, (stem, submits) in logs.items():
+            commands = logged_commands((work / name).read_text())
+            for shell in PASTE_SHELLS:
+                with self.subTest(log=name, shell=shell):
+                    pasted = [pasted_argv(shell, command, self.tmp) for command in commands]
+                    self.assertEqual(pasted, submits)
+                    resume = pasted[-1]
+                    self.assertEqual(
+                        (resume[2], resume[resume.index("-o") + 1], resume[-1]),
+                        (str(work / f"{stem}.request.json"), str(work / f"{stem}.out"), "--resume"),
+                    )
+                    corners = json.loads(Path(resume[2]).read_text())["corners"]
+                    self.assertEqual(
+                        ([process["name"] for process in corners["process"]], corners["temperature_c"]),
+                        (["tt"], [27.0]),
+                    )
 
     def test_a_refused_leg_exits_nonzero_and_writes_nothing(self):
         self.set_modes({"swept-1": REFUSED})

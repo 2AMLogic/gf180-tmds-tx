@@ -1,4 +1,5 @@
-"""Tests for corner IDs and PVT grid resolution."""
+"""Tests for corner IDs, PVT grid resolution and the reader that turns a
+request's process entries back into harness corners."""
 
 from __future__ import annotations
 
@@ -537,6 +538,142 @@ class LogNameTests(unittest.TestCase):
                 grid = corners_mod.resolve_grid(tb_mod.load(manifest.parent))
                 total += len(grid.points_with_distinct_logs())
         self.assertEqual(total, 765)
+
+
+class RequestCornerTests(unittest.TestCase):
+    """``request_corners`` (issues #1938, #2107): a request's process entry
+    is the harness corner it names only when it sends that corner's model
+    sections, in order. A report carries the name alone, so every reader of
+    a report relies on this having been checked on the request."""
+
+    @staticmethod
+    def entries(names):
+        """The ``corners.process`` block the shared request builder writes
+        for ``names``."""
+        return [
+            {"name": corner.name, "sections": list(corner.sections)}
+            for corner in corners_mod.resolve_corners(names)
+        ]
+
+    def refusal(self, processes) -> str:
+        with self.assertRaises(corners_mod.RequestCornerError) as refused:
+            corners_mod.request_corners(processes)
+        return str(refused.exception)
+
+    def test_every_harness_corner_is_read_back_in_request_order(self):
+        for names in (["full"], ["sf", "tt", "ss"], ["bjt_ss", "res_ff"], ["tt"]):
+            with self.subTest(names=names):
+                expected = corners_mod.resolve_corners(names)
+                self.assertEqual(corners_mod.request_corners(self.entries(names)), expected)
+                self.assertEqual(
+                    corners_mod.request_corners(self.entries(names)[::-1]), expected[::-1]
+                )
+        self.assertEqual(corners_mod.request_corners([]), [])
+
+    def test_a_corner_sent_twice_is_returned_twice(self):
+        """Which corners a request owes is its caller's to count."""
+        slow, typical = self.entries(["ss", "tt"])
+        self.assertEqual(
+            [corner.name for corner in corners_mod.request_corners([slow, typical, slow])],
+            ["ss", "tt", "ss"],
+        )
+
+    def test_keys_klt_sim_does_not_read_are_ignored(self):
+        """``klt sim`` reads an entry's ``name`` and ``sections`` and nothing
+        else, so nothing else decides which models ran."""
+        (slow,) = self.entries(["ss"])
+        self.assertEqual(
+            corners_mod.request_corners([{**slow, "description": "all device families slow"}]),
+            [corners_mod.CORNERS["ss"]],
+        )
+
+    def test_any_sections_but_the_named_corners_are_refused_with_both_lists(self):
+        """Every harness corner, sending everything ``klt sim`` would accept
+        or a hand edit could leave in place of its own bundle."""
+        bundles = [corner.sections for corner in corners_mod.CORNERS.values()]
+        self.assertEqual(len(set(bundles)), len(bundles), "two corners share one bundle")
+        for name, corner in corners_mod.CORNERS.items():
+            own = list(corner.sections)
+            other = corners_mod.CORNERS["tt" if name != "tt" else "ss"]
+            diode = own.index("diode_typical") if "diode_typical" in own else own.index(
+                f"diode_{name}"
+            )
+            swapped = list(own)
+            swapped[diode] = "diode_ss" if own[diode] == "diode_typical" else "diode_typical"
+            cases = {
+                "another corner's bundle": list(other.sections),
+                "one diode section": swapped,
+                "reversed": own[::-1],
+                "two families exchanged": [own[1], own[0], *own[2:]],
+                "shortened": own[:-1],
+                "extended": [*own, own[-1]],
+                "only the MOS section": own[:1],
+                "empty": [],
+                "null": None,
+                "one string": " ".join(own),
+                "a tuple": tuple(own),
+                "a mapping": dict.fromkeys(own),
+                "upper case": [section.upper() for section in own],
+                "padded": [*own[:-1], own[-1] + " "],
+                # klt sim's per-section library form: the same section names,
+                # read from a file other than the request's models.lib.
+                "a section from its own library": [
+                    own[0], *({"lib": "other.ngspice", "section": s} for s in own[1:])
+                ],
+            }
+            for label, sections in cases.items():
+                with self.subTest(corner=name, sections=label):
+                    self.assertNotEqual(sections, own)
+                    self.assertEqual(
+                        self.refusal([{"name": name, "sections": sections}]),
+                        f"corner {name!r} sends sections {sections!r},"
+                        f" not the harness's {own!r}",
+                    )
+            with self.subTest(corner=name, sections="omitted"):
+                self.assertEqual(
+                    self.refusal([{"name": name}]),
+                    f"corner {name!r} sends sections None, not the harness's {own!r}",
+                )
+
+    def test_the_first_offending_entry_is_the_one_named(self):
+        typical, fast, slow = self.entries(["tt", "ff", "ss"])
+        message = self.refusal(
+            [typical, {**fast, "sections": typical["sections"]}, {"name": "ss"}]
+        )
+        self.assertIn("corner 'ff' sends sections", message)
+        self.assertNotIn("'ss'", message.split("not the harness's")[0])
+
+    def test_an_entry_that_names_no_harness_corner_is_refused(self):
+        slow = list(corners_mod.CORNERS["ss"].sections)
+        known = ", ".join(sorted(corners_mod.CORNERS))
+        for name in ("slow", "SS", "ss ", "typical", "mos", "", None, 0, True, ["ss"], {"ss": 1}):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.refusal([{"name": name, "sections": slow}]),
+                    f"corners.process names {name!r}, which is not a harness corner"
+                    f" (known corners: {known})",
+                )
+        with self.subTest(name="absent"):
+            self.assertIn("corners.process names None,", self.refusal([{"sections": slow}]))
+
+    def test_an_entry_that_is_not_a_bundle_is_refused(self):
+        """A bare string is ``klt sim``'s one-section corner: ``"ss"`` loads
+        the slow MOS section and no passive section at all."""
+        for entry in ("ss", None, 3, ["ss", "res_ss"], ("ss",)):
+            with self.subTest(entry=entry):
+                self.assertEqual(
+                    self.refusal([*self.entries(["tt"]), entry]),
+                    f"corners.process entry {entry!r} is not a named section bundle",
+                )
+
+    def test_a_process_axis_that_is_not_a_list_is_refused(self):
+        (slow,) = self.entries(["ss"])
+        for processes in (None, {}, slow, "ss", 5, (slow,)):
+            with self.subTest(processes=processes):
+                self.assertEqual(
+                    self.refusal(processes),
+                    f"corners.process is {processes!r}, not a list of named section bundles",
+                )
 
 
 if __name__ == "__main__":
