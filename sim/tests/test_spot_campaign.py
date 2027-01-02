@@ -2227,6 +2227,59 @@ class RecordTests(CampaignCase):
         self.assertIn("corrected claim", records[1].read_text())
         self.assertEqual(self.lint_evidence(), [])
 
+    def test_replaying_a_padded_correction_preserves_its_id(self):
+        """Issue #2177: the record keeps the predecessor as it was supplied
+        and the reader strips it, so a retry compared against the raw text
+        missed the record it had just written and published again."""
+        collected = self.finished()
+        code, out = self.record(collected)
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        original_id = self.record_id()
+        bench = self.root / "sim" / EXPERIMENT
+
+        def published() -> dict:
+            paths = [
+                *bench.glob("records/*"),
+                *bench.glob("netlist-snapshots/*"),
+                *self.root.glob("manifests/artifacts/*"),
+            ]
+            return {p: (p.read_bytes(), p.stat().st_ino) for p in paths}
+
+        padded = "  " + original_id
+        for continued in (padded, f"{padded}\n  corrects the claim"):
+            with self.subTest(supersedes=continued):
+                before = published()
+                args = ("--supersedes", continued, "--claim", "corrected claim")
+                code, out = self.record(collected, *args)
+                self.assertEqual(code, spot_campaign.EXIT_OK, out)
+                first = published()
+                self.assertEqual(len(first), len(before) + 4)
+                for _ in range(2):
+                    code, out = self.record(collected, *args)
+                    self.assertEqual(code, spot_campaign.EXIT_OK, out)
+                    self.assertEqual(published(), first)
+                # The record still holds the text as it was supplied.
+                record, = (p for p in set(first) - set(before) if p.suffix == ".md")
+                self.assertIn(f"- **Supersedes**: {continued}\n", record.read_text())
+
+        # The same predecessor spelled another way, or with another claim, is
+        # this publication with different bytes.
+        settled = published()
+        for supersedes, claim in ((original_id, "corrected claim"), (padded, "another claim")):
+            with self.subTest(supersedes=supersedes, claim=claim):
+                code, out = self.record(collected, "--supersedes", supersedes, "--claim", claim)
+                self.assertEqual(code, spot_campaign.EXIT_ENVIRONMENT, out)
+                self.assertIn("differs from the evidence being published", out)
+                self.assertEqual(published(), settled)
+
+        # A correction of the correction names another predecessor.
+        latest = sorted(bench.glob("records/*.md"))[-1].stem
+        code, out = self.record(collected, "--supersedes", latest, "--claim", "later claim")
+        self.assertEqual(code, spot_campaign.EXIT_OK, out)
+        self.assertEqual(len(published()), len(settled) + 4)
+        self.assertEqual(len(list(bench.glob("records/*.md"))), 4)
+        self.assertEqual(self.lint_evidence(), [])
+
     def test_broker_retry_publishes_one_complete_manifest_and_record(self):
         collected = self.finished()
         fake_klt_fault(self.klt, "fail-on", "tt_27c")
