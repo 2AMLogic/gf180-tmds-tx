@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regressions for the vendor-library filter: the ``ifnone`` edge-path rewrite
-(issue #1188) and the choice of which cell models to keep (issue #1437).
+(issue #1188) and the choice of which cell models to keep (issues #1437 and #2253).
 
 Stdlib ``unittest``, no PDK and no simulator: the inputs are hand-written
 fragments in the vendor file's and the netlist's shapes.
@@ -30,15 +30,13 @@ def guarded(cell: str, body: str = "") -> str:
 
 
 class CellSelectionTests(unittest.TestCase):
-    def filtered(self, netlist_text: str) -> str:
+    def filtered(self, netlist_text: str, *, inv_body: str = f"  {PREFIX}inv_func inv_inst ();\n") -> str:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             verilog = root / "libs.ref" / LIB / "verilog"
             verilog.mkdir(parents=True)
             (verilog / f"{LIB}.v").write_text(
-                guarded("inv_1", f"  {PREFIX}inv_func inv_inst ();\n")
-                + guarded("inv_func")
-                + guarded("buf_1")
+                guarded("inv_1", inv_body) + guarded("inv_func") + guarded("buf_1")
             )
             with mock.patch.object(gl, "BUILD_DIR", root / "build"), mock.patch("builtins.print"):
                 return gl.build_filtered_library(SimpleNamespace(path=root), netlist_text).read_text()
@@ -80,6 +78,38 @@ class CellSelectionTests(unittest.TestCase):
     def test_instance_of_a_missing_cell_is_refused(self) -> None:
         with self.assertRaisesRegex(gl.GateLevelSimError, "no vendor-library block found.*ABSENT_1_V"):
             self.filtered(f"module top ();\n {PREFIX}absent_1 u0 ();\nendmodule\n")
+
+    def test_comments_in_vendor_dependencies(self) -> None:
+        out = self.filtered(
+            f"module top ();\n {PREFIX}inv_1 u0 ();\nendmodule\n",
+            inv_body=(
+                f"  // {PREFIX}absent_1 spare ();\n"
+                f"  /* unused\n  {PREFIX}absent_2 spare ();\n  */\n"
+                f"  {PREFIX}inv_func/* gate */inv_inst ();\n"
+            ),
+        )
+
+        self.assertIn(f"module {PREFIX}inv_func ", out)
+
+    def test_missing_vendor_dependency_is_refused(self) -> None:
+        with self.assertRaisesRegex(gl.GateLevelSimError, "no vendor-library block found.*ABSENT_FUNC_V"):
+            self.filtered(
+                f"module top ();\n {PREFIX}inv_1 u0 ();\nendmodule\n",
+                inv_body=f"  {PREFIX}absent_func /* gate */ inv_inst ();\n",
+            )
+
+    def test_one_guard_can_reuse_an_instance_name_in_two_modules(self) -> None:
+        blocks = {
+            gl.guard_for(PREFIX + "wrapper"): (
+                f"module {PREFIX}wrapper ();\n  {PREFIX}inv_1 u0 ();\nendmodule\n"
+                f"module helper ();\n{PREFIX}buf_1 u0 ();\nendmodule\n"
+            ),
+            gl.guard_for(PREFIX + "inv_1"): f"  {PREFIX}inv_func inv_inst ();\n",
+            gl.guard_for(PREFIX + "inv_func"): "",
+            gl.guard_for(PREFIX + "buf_1"): "",
+        }
+
+        self.assertEqual(gl.transitive_closure({PREFIX + "wrapper"}, blocks), sorted(blocks))
 
 
 class IfnoneRewriteTests(unittest.TestCase):
