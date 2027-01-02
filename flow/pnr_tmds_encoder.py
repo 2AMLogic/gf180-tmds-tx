@@ -277,12 +277,16 @@ ORFS_LAYER_MAP = ORFS_GF180_PLATFORM / "gds" / "9t" / "gf180mcu_5LM_1TM_9K_9t_ed
 
 _DATABASE_MICRONS_RE = re.compile(r"DATABASE\s+MICRONS\s+(\d+)")
 _LYT_DBU_RE = re.compile(r"<dbu>[^<]*</dbu>")
-# A cell type, then an instance name (possibly a macro) or parameter override
-# `#`, then `(`. A declaration can follow a `;`, an attribute or a `begin` on
-# the same line. A module header has no instance name before its `(`.
-_NETLIST_INSTANCE_RE = re.compile(
-    rf"\b({STD_CELL_LIB}__\w+)\b\s*(\\\S+|#|`?[A-Za-z_][^\s(]*)\s*\("
+# A cell type anywhere on a line, and the start of any `#` parameter override.
+# `header` marks a module being defined rather than instantiated.
+_CELL_TYPE_RE = re.compile(
+    r"(?P<header>\b(?:macro)?module\s+(?:(?:automatic|static)\s+)?\\?)?"
+    rf"\b(?P<cell>{STD_CELL_LIB}__\w+)\b\s*(?P<override>#\s*[`\w.]*\s*)?"
 )
+# An instance name (possibly a macro), an optional array range, then `(`.
+_INSTANCE_NAME_RE = re.compile(r"\s*(\\\S+|`?[A-Za-z_][^\s(]*)(?:\s*\[[^\]]*\])?\s*\(")
+# Escaped identifiers may contain parentheses, so they are matched whole.
+_PAREN_RE = re.compile(r"\\\S+|[()]")
 # A comment, or a token that may legally contain comment markers (a string or
 # an escaped identifier), which has to be matched so it is skipped over.
 _COMMENT_OR_OPAQUE_RE = re.compile(
@@ -294,16 +298,38 @@ class PnrError(RuntimeError):
     pass
 
 
+def _skip_parens(text: str, pos: int) -> int:
+    """Return the offset after the parenthesized group at `pos`."""
+    depth = 0
+    for token in _PAREN_RE.finditer(text, pos):
+        depth += {"(": 1, ")": -1}.get(token[0], 0)
+        if depth == 0:
+            return token.end()
+    return len(text)
+
+
 def instance_declarations(text: str) -> list[tuple[str, str]]:
     """Return each standard-cell (cell type, instance name) pair in source order.
 
     Comments count as whitespace, as they do to a Verilog compiler, and string
-    contents are never declarations.
+    contents are never declarations. Module headers are not instances, and a
+    parameter override is skipped to reach the instance name.
     """
     text = _COMMENT_OR_OPAQUE_RE.sub(
         lambda m: " " if m["comment"] else '""' if m["string"] else m[0], text
     )
-    return _NETLIST_INSTANCE_RE.findall(text)
+    declarations = []
+    pos = 0
+    while cell := _CELL_TYPE_RE.search(text, pos):
+        pos = cell.end()
+        if cell["header"]:
+            continue
+        if cell["override"] and text.startswith("(", pos):
+            pos = _skip_parens(text, pos)
+        if name := _INSTANCE_NAME_RE.match(text, pos):
+            declarations.append((cell["cell"], name[1]))
+            pos = name.end()
+    return declarations
 
 
 def netlist_instances(text: str) -> dict[str, str]:

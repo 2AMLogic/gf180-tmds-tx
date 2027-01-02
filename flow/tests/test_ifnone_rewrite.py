@@ -136,6 +136,11 @@ class CellSelectionTests(unittest.TestCase):
             f"wire a; /* {PREFIX}absent_1 spare (); */",
             f'(* src = "{PREFIX}absent_1 spare ();" *) wire a;',
             f"endmodule module {PREFIX}absent_1 ((* keep *) input a);",
+            f"endmodule module {PREFIX}absent_1 #(parameter WIDTH = 1) (input a);",
+            f"endmodule module {PREFIX}absent_1#(parameter WIDTH = 1) (input a);",
+            f"endmodule module {PREFIX}absent_1/* cell */#(parameter WIDTH = 1) (input a);",
+            f"endmodule module /* cell */ automatic {PREFIX}absent_1 #(parameter WIDTH = 1) (input a);",
+            f"endmodule macromodule \\{PREFIX}absent_1 #(parameter WIDTH = 1) (input a);",
         ):
             with self.subTest(text=text):
                 out = self.filtered(
@@ -144,6 +149,33 @@ class CellSelectionTests(unittest.TestCase):
                 )
                 self.assertIn(f"module {PREFIX}inv_func ", out)
                 self.assertNotIn(f"module {PREFIX}buf_1 ", out)
+
+    def test_parameterized_vendor_dependency(self) -> None:
+        top = f"module top ();\n {PREFIX}inv_1 u0 ();\nendmodule\n"
+        for declaration in (
+            "#(.WIDTH(1)) u1 ();",
+            '#(.WIDTH((1 + 2) * 3), .NAME(")")) u1 ();',
+            "/* gate */#( 1 )/* name */u1 ();",
+            "#(.NET(\\a) )) u1 ();",
+            "#`WIDTHS(1) u1 ();",
+            "#`WIDTH u1 ();",
+            "#(1) u1 [3:0] ();",
+        ):
+            with self.subTest(declaration=declaration, model="present"):
+                out = self.filtered(top, inv_body=f"  {PREFIX}buf_1 {declaration}\n")
+                self.assertIn(f"module {PREFIX}buf_1 ", out)
+            with self.subTest(declaration=declaration, model="absent"):
+                with self.assertRaisesRegex(
+                    gl.GateLevelSimError, "no vendor-library block found.*ABSENT_1_V"
+                ):
+                    self.filtered(top, inv_body=f"  {PREFIX}absent_1 {declaration}\n")
+            with self.subTest(declaration=declaration, result="mapping"):
+                self.assertEqual(
+                    gl.pnr.netlist_instances(
+                        f"{PREFIX}inv_1 #(.WIDTH(2)) u0 (); {PREFIX}buf_1 {declaration}"
+                    ),
+                    {"u0": PREFIX + "inv_1", "u1": PREFIX + "buf_1"},
+                )
 
     def test_one_guard_can_reuse_an_instance_name_in_two_modules(self) -> None:
         blocks = {
