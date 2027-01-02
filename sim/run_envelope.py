@@ -247,6 +247,16 @@ def _saved_analysis(tb, rate: float | None, request: dict, record_id: str) -> tu
     return kind, args
 
 
+def _row_order(tag: object) -> tuple[int, int]:
+    """Put unreadable tags after numbered rows and before untagged checks."""
+    if tag is None:
+        return 2, 0
+    try:
+        return 0, int(str(tag))
+    except ValueError:
+        return 1, 0
+
+
 def _print_rows(report: dict, tb, definitions: list[dict]) -> None:
     """Per summary of a measurement the envelope grades: limits, worst case
     and its binding corner, under the DR-0013 row the report tags it with.
@@ -258,16 +268,16 @@ def _print_rows(report: dict, tb, definitions: list[dict]) -> None:
     whether the names and tags shown are the bench's (issue #2194). A report
     saved before the bench gained a measurement has no summary for it, so it
     gets no row."""
-    graded = {d["name"] for d in definitions if "limits" in d}
+    graded = frozenset(d["name"] for d in klt_envelope.graded_entries(definitions))
     order = {name: index for index, name in enumerate(tb.checks)}
     rows = [
-        (str(m.get("spec_row") or "-"), m)
-        for m in report.get("measurements") or []
-        if m["name"] in graded
+        m for m in klt_envelope.graded_entries(report.get("measurements"), graded)
+        if isinstance(m.get("name"), str) and m["name"] in graded
     ]
-    rows.sort(key=lambda r: (r[0] == "-", int(r[0]) if r[0] != "-" else 0, order[r[1]["name"]]))
+    rows.sort(key=lambda m: (_row_order(m.get("spec_row")), order[m["name"]]))
     print(f"{'row':>4}  {'measurement':16} {'limits':22} {'worst':>12}  {'margin':>10}  binding corner")
-    for row, m in rows:
+    for m in rows:
+        row = "-" if m.get("spec_row") is None else str(m["spec_row"])
         worst = m.get("worst_case") or {}
         margin = worst.get("margin")
         margin_text = "-" if margin is None else f"{margin:.4g}"
