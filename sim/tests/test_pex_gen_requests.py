@@ -1227,22 +1227,19 @@ def _units(request: dict) -> list[corners_mod.PvtPoint]:
     entry stands for that corner only once its ``sections`` -- the ordered
     model sections the request actually sends -- are checked to be that
     corner's (issue #1938). Compared by name alone, a request sending
-    another corner's diode section under ``ss`` still equals the grid."""
+    another corner's diode section under ``ss`` still equals the grid. The
+    check is the harness's ``corners.request_corners``, the reader
+    ``run_envelope.py verify`` holds a saved request to (issue #2107); the
+    expansion below stays this module's own."""
     corners = request["corners"]
     params = corners["params"]
     if len(params["vdd_val"]) != len(params["rate_val"]):
         raise AssertionError("corners.params columns differ in length")
     rows = list(zip(params["vdd_val"], params["rate_val"]))
-    processes = []
-    for process in corners["process"]:
-        corner = corners_mod.CORNERS[process["name"]]
-        sections = process.get("sections")
-        if sections != list(corner.sections):
-            raise AssertionError(
-                f"request over {request['netlist']}: corner {corner.name!r} sends"
-                f" sections {sections!r}, not the harness's {list(corner.sections)!r}"
-            )
-        processes.append(corner)
+    try:
+        processes = corners_mod.request_corners(corners["process"])
+    except corners_mod.RequestCornerError as exc:
+        raise AssertionError(f"request over {request['netlist']}: {exc}") from exc
     return [
         corners_mod.PvtPoint(corner=corner, temp_c=temp, vdd=vdd, rate_mbps=rate)
         for corner in processes
