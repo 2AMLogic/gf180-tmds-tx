@@ -641,6 +641,82 @@ class DuplicateKeyTests(unittest.TestCase):
         self.assertGreater(doubled, 0)
 
 
+class MeasurementNameTests(unittest.TestCase):
+    """All measurement declarations share ngspice's vector names (#2123)."""
+
+    TRANSITIONS = {
+        "levels": {"lo": "v(lo)", "hi": "v(hi)"},
+        "edges": {"rise": {"window": "v(g)", "from": "lo", "to": "hi"}},
+        "signals": {"c2": "v(out)"},
+    }
+    INPUT_PAIRS = {
+        "gate": "v(g)",
+        "supply": "v(vdd)",
+        "pairs": {"d0": {"p": "v(dp)", "n": "v(dn)"}},
+    }
+    CROSSINGS = {"gate": "v(g)", "ui": "v(ui)", "slots": 2, "signals": {"c1": "v(out)"}}
+
+    def _load_with_blocks(self, measure):
+        return load_testbench(
+            self,
+            {
+                "netlist": "frag.spice",
+                "crossings": self.CROSSINGS,
+                "measure": measure,
+                "input_pairs": self.INPUT_PAIRS,
+                "transitions": self.TRANSITIONS,
+            },
+        )
+
+    def test_explicit_names_collide_in_either_order(self):
+        for names in (("Rise", "rise"), ("rise", "Rise")):
+            with self.subTest(names=names), self.assertRaisesRegex(
+                ValueError, r"tb\.json: .*\['Rise', 'rise'\]"
+            ):
+                load_testbench(
+                    self, {"netlist": "frag.spice", "measure": dict.fromkeys(names, "1")}
+                )
+
+    def test_generated_names_cannot_be_redefined_even_with_different_case(self):
+        generated = ["xn_c1", "trise_c2", "skr_d0"]
+        for names in (generated, [name.upper() for name in generated]):
+            with self.subTest(names=names):
+                with self.assertRaises(ValueError) as caught:
+                    self._load_with_blocks(dict.fromkeys(names, "1"))
+                conflicts = sorted(set(generated + names))
+                self.assertIn(f"duplicate measurement names {conflicts}", str(caught.exception))
+
+    def test_tags_differing_only_in_case_collide_within_a_generated_block(self):
+        for field, block, name in (
+            ("transitions", self.TRANSITIONS, "trise"),
+            ("crossings", self.CROSSINGS, "xn"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(
+                ValueError, f"'{name}_Y', '{name}_y'"
+            ):
+                signals = {"y": "v(a)", "Y": "v(b)"}
+                manifest = {"netlist": "frag.spice", "measure": {"other": "1"}}
+                load_testbench(self, {**manifest, field: {**block, "signals": signals}})
+
+    def test_invalid_vector_names_are_still_refused(self):
+        for name in ("bad-name", "___"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                ValueError, f"measurement name {name!r} must be alphanumeric/underscore"
+            ):
+                self._load_with_blocks({name: "1"})
+
+    def test_distinct_names_keep_their_spelling_expressions_and_order(self):
+        declared = {"Rise": "m_trise_c2", "half": "m_Rise/2"}
+        tb = self._load_with_blocks(declared)
+        expected = [
+            *tb_mod.expand_transitions(self.TRANSITIONS, "tb.json").items(),
+            *tb_mod.expand_input_pairs(self.INPUT_PAIRS, "tb.json").items(),
+            *declared.items(),
+            *tb_mod.expand_crossings(self.CROSSINGS, "tb.json").items(),
+        ]
+        self.assertEqual(list(tb.measure.items()), expected)
+
+
 class CheckKeyTests(unittest.TestCase):
     """``validate_checks``: a check holds the grading keys and its metadata,
     nothing else (issue #1980), and every limit it sets is a finite number
