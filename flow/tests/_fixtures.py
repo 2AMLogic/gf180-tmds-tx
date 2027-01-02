@@ -19,11 +19,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: A record ID no committed record uses, so every run's paths are known and a
 #: citation of any *other* run shows up as a mismatch.
 RID = "20990101-000000-0a1b2c3"
+#: Any record ID: the short commit in one has been seven or eight digits.
+RECORD_ID_RE = re.compile(r"\b\d{8}-\d{6}-[0-9a-f]{7,}\b")
 SHA = "0a1b2c3d"
 WHEN = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
 #: Root can open a read-only file for writing, so no driver refuses one.
 not_root = unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
 PDK = SimpleNamespace(variant="stubvariant", version="0.0.0", source="the stub PDK")
+#: Stand-ins for the hashes of an STA run's netlist, routed DEF and SPEF copies.
+INPUT_SHA256 = ("a" * 64, "b" * 64, "c" * 64)
 
 
 def help_text(driver: Path) -> str:

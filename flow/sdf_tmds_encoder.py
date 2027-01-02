@@ -156,10 +156,15 @@ def parse_net_counts(log_text: str) -> str | None:
 
 def publish_extraction(
     run_sdf: Path, run_spef: Path, sdf_allowed: int, spef_allowed: int
-) -> None:
-    """Check both outputs before publishing either and serialize competing writers."""
+) -> str:
+    """Check both outputs before publishing either and serialize competing writers.
+
+    Returns the SHA-256 of the SPEF this run wrote, taken before the rename:
+    another extraction can replace ``SPEF_PATH`` as soon as it is published.
+    """
     pnr.require_output(run_sdf, SDF_PATH)
     pnr.require_output(run_spef, SPEF_PATH)
+    spef_sha256 = synth.sha256(run_spef)
 
     with synth.output_lock(STA_DIR):
         synth.restrict_output(run_sdf, SDF_PATH, sdf_allowed)
@@ -179,6 +184,7 @@ def publish_extraction(
             else:
                 previous.replace(SDF_PATH)
             raise
+    return spef_sha256
 
 
 def main() -> int:
@@ -234,7 +240,7 @@ def main() -> int:
             returncode, log_text = pnr.run_openroad(script, log_path)
             if pnr.openroad_failed(returncode, log_text, log_path):
                 return 1
-            publish_extraction(run_sdf, run_spef, *allowed)
+            spef_sha256 = publish_extraction(run_sdf, run_spef, *allowed)
         except (pnr.PnrError, OSError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
@@ -259,6 +265,7 @@ def main() -> int:
                 dirty,
                 sha,
                 def_sha256,
+                spef_sha256,
             ),
         )
         if status:
@@ -268,7 +275,7 @@ def main() -> int:
 
 
 def render_record(
-    rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha, def_sha256
+    rid, when, pdk: Pdk, worst_delay, net_counts, or_version, dirty, sha, def_sha256, spef_sha256
 ) -> str:
     routed_def = Path(os.path.relpath(pnr.FINAL_DEF, REPO_ROOT)).as_posix()
     return f"""\
@@ -322,7 +329,7 @@ def render_record(
 - **Links**:
   - Routed DEF (input, unmodified): `{routed_def}`
   - SDF: `flow/tmds_encoder/sta/tmds_encoder.sdf`
-  - SPEF: `flow/tmds_encoder/sta/tmds_encoder.spef`
+  - SPEF: `flow/tmds_encoder/sta/tmds_encoder.spef` -- SHA-256 `{spef_sha256}`
   - OpenSTA script: `flow/tmds_encoder/reports/{rid}.sta.tcl`
   - Full OpenSTA log: `flow/tmds_encoder/reports/{rid}.sta.log`
 - **Timestamp / author**: {when.strftime("%Y-%m-%d %H:%M:%S UTC")}, `flow/sdf_tmds_encoder.py` (agent-run)
