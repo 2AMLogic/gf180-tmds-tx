@@ -320,12 +320,16 @@ hash. `python3 sim/run_envelope.py verify <experiment> <ID>` then holds the
 collected report to the bench's contract: `klt sim`'s own verdict, every
 grid point exactly once, and the harness's own checks — including the
 grid-level `min_spread_pct` check that proves the rate axis reached the
-stimulus and that `klt sim` cannot grade per corner. It also requires the
-report's include closure (`environment.netlist_closure`) to record the
-bench's DUT and fragment with the digests those files have now, each once
-and by its repo path, so a grid run while either file differed is refused by
-record ID and input instead of being graded as the bench's (#2100). For the
-eye mask,
+stimulus and that `klt sim` cannot grade per corner.
+
+The report's include closure (`environment.netlist_closure`) must record the
+bench's DUT and fragment once each, by repo path and current digest. If
+either file differs, `verify` names the record and the input (#2100).
+When the grid passes, `verify` also checks the saved request's `measurements`
+against the bench's current formulas, limits and row tags in order. A
+mismatch fails verification and identifies the record and the first
+difference (#2065).
+
 `verify cml-driver-eye-mask` reads the manifest citations, requires one
 report per declared rate, and checks the 90-point union. Each citation is
 read as the path the manifest names — its request is the `.request.json`

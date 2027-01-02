@@ -14,9 +14,10 @@ committed evidence into a contract: every envelope ``signoff/manifest.json``
 cites for item 5 (analog) must regenerate byte for byte from its bench and
 must still pass ``grid_problems``, so a bench edit or a failing report
 breaks the build until a fresh envelope is minted and cited. Each citation
-is read as the file the manifest names (issue #1904). A whole grid or
-rate slice can pass only with the analysis its bench resolves now (issues
-#2098 and #2033). The tests pass the commands printed by ``write`` to real
+is read as the file the manifest names (issue #1904). For both whole grids
+and rate slices, ``verify`` checks the saved request against the bench's
+effective analysis (issues #2098 and #2033) and ordered measurements
+(issue #2065). The tests pass the commands printed by ``write`` to real
 shells and check that the arguments still name the record just written
 (issue #2063).
 A report must also show that its run read the bench's own DUT and fragment:
@@ -157,6 +158,7 @@ def _synthetic_report(tb, rate=None, *, status="pass", readings=None):
         )
     return {
         "schema_version": 2,
+        "environment": {"netlist_closure": recorded_closure(tb.dut, tb.netlist)},
         "status": status,
         "corner_count": len(corners),
         "passed": len(corners),
@@ -195,6 +197,13 @@ def _render(tb, rate=None, *, spec_rows=None):
     return klt.render_envelope(
         tb, body_path, rate=rate, spec_rows=spec_rows
     )
+
+
+def _verification_request(tb):
+    """The whole-grid request ``write`` would save beside synthetic report r."""
+    body_path = tb.experiment_dir / "envelopes" / "r.body.spice"
+    _, request = klt.render_envelope(tb, body_path, spec_rows=run_envelope.spec_row_tags(tb))
+    return request
 
 
 def _grid_variations(tb):
@@ -1781,10 +1790,10 @@ class VerifyIncludeClosureTests(unittest.TestCase):
         return [REPO / path for path in run_envelope.cited_reports(self.manifest, slug)]
 
     def verify(self, tb, record_ids, served=None):
-        """``verify`` on ``tb``'s bench with each report in ``served`` (path
-        -> decoded report) read in place of its file. Returns the exit code,
-        stdout, stderr and every path read through ``Path``, in order."""
-        served = {path: json.dumps(report) for path, report in (served or {}).items()}
+        """``verify`` on ``tb``'s bench with each report or request in ``served``
+        read in place of its file. Returns the exit code, stdout, stderr and
+        every path read through ``Path``, in order."""
+        served = {path: json.dumps(data) for path, data in (served or {}).items()}
         real_read_text, real_read_bytes = Path.read_text, Path.read_bytes
         reads = []
 
@@ -1808,7 +1817,7 @@ class VerifyIncludeClosureTests(unittest.TestCase):
         ):
             code = run_envelope.main(["verify", tb.experiment, *record_ids])
         for path in served:
-            self.assertIn(path, reads, "the doctored report was never read")
+            self.assertIn(path, reads, "the doctored file was never read")
         return code, out.getvalue(), err.getvalue(), reads
 
     #: The three defects the issue names, as ``(label, edit, problem)``.
@@ -1870,6 +1879,35 @@ class VerifyIncludeClosureTests(unittest.TestCase):
         self.assertEqual(len(paths), len(tb.rates_mbps), "one cited slice per rate")
         modes = (("citations", []), ("record IDs", [path.stem for path in paths]))
         self.assertEqual(self.refusals(tb, paths, modes), 24)
+
+    def test_passing_grid_names_both_the_missing_input_and_the_stale_measurement(self):
+        """The two defects belong to different slices of the same grid."""
+        tb = _TB_BY_NAME[self.MASK]
+        first, second = self.cited(self.MASK)
+        dut, _fragment = tb.direct_includes()
+        report = json.loads(first.read_text())
+        closure = report["environment"]["netlist_closure"]
+        closure.remove(next(entry for entry in closure if entry["path"] == dut.repo_path))
+        request_path = second.with_suffix(".request.json")
+        request = json.loads(request_path.read_text())
+        card = next(m for m in request["measurements"] if m["name"] == "ui_ref")
+        card["spice"] += " TD=1n"
+
+        code, out, err, reads = self.verify(tb, [], {first: report, request_path: request})
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(
+            out.splitlines()[-3:],
+            [
+                f"PROBLEM: {first.stem}: DUT {dut.repo_path}: " + _unproven(0)[0],
+                f"PROBLEM: {second.stem}: the saved request's measurements are not the bench's:"
+                " measurement 'ui_ref' differs in spice",
+                "FAIL: 2 problem(s); do not cite this envelope",
+            ],
+        )
+        for path in (first, second):
+            self.assertEqual(reads.count(path), 1)
+            self.assertEqual(reads.count(path.with_suffix(".request.json")), 1)
+        self.assertEqual(reads.count(run_envelope.ANALOG_SPEC), 1)
 
     def test_the_cited_driver_eye_report_is_refused_on_both_modes(self):
         tb = _TB_BY_NAME[self.EYE]
@@ -2119,6 +2157,31 @@ class RecordIdAllocationTests(RecordIdAllocationMixin, unittest.TestCase):
                         self.assertEqual(Path(missing.exception.filename), directory / f"{record_id}.json")
                 (directory / f"{record_id}.json").write_text("collected\n")
 
+    def test_printed_verify_checks_the_probe_saved_under_the_literal_id(self):
+        """Both grids pass, but only base$TRIAL used a different probe."""
+        slug = "cml-driver-eye"
+        tb = _bench_in(self.root, slug)
+        directory = tb.experiment_dir / "envelopes"
+
+        def collect(record_id, source):
+            with mock.patch.object(run_envelope, "load_testbench", return_value=source):
+                code, out = run_cli(run_envelope.main, ["write", slug, "--record-id", record_id])
+            self.assertEqual(code, 0, out)
+            (directory / f"{record_id}.json").write_text(json.dumps(_synthetic_report(source)))
+            return out.splitlines()[-1].removeprefix("then: ")
+
+        probe = tb.measure["swing_c0"].replace("outp_c0", "vd_c0")
+        current = collect("base", tb)
+        stale = collect("base$TRIAL", replace(tb, measure={**tb.measure, "swing_c0": probe}))
+        for shell in PASTE_SHELLS:
+            with self.subTest(shell=shell), mock.patch.object(run_envelope, "load_testbench", return_value=tb):
+                code, out = run_cli(run_envelope.main, pasted_argv(shell, current, self.root)[2:])
+                self.assertEqual(code, 0, out)
+                code, out = run_cli(run_envelope.main, pasted_argv(shell, stale, self.root)[2:])
+                self.assertEqual(code, 1, out)
+                self.assertIn("PROBLEM: base$TRIAL:", out)
+                self.assertIn("measurement 'swing_c0' differs in expr", out)
+
     def test_each_rate_slice_gets_its_own_id_without_a_scan(self):
         # A per-rate bench writes one record per declared rate; the second
         # mint must see the first slice's files and advance a second.
@@ -2335,6 +2398,8 @@ class NonNumericLimitEnvelopeTests(unittest.TestCase):
         root = make_temp_dir(self)
         bench = root / "sim" / self.SLUG / "testbench"
         shutil.copytree(SIM_DIR / self.SLUG / "testbench", bench)
+        # Load the copied fragment before editing the spread limit.
+        tb = load_tb(bench)
         manifest = bench / "tb.json"
         data = json.loads(manifest.read_text())
         self.assertEqual(data["checks"]["ui_ref"]["min_spread_pct"], 50.0)
@@ -2342,18 +2407,10 @@ class NonNumericLimitEnvelopeTests(unittest.TestCase):
         manifest.write_text(json.dumps(data))
         envelopes = bench.parent / "envelopes"
         envelopes.mkdir()
-        tb = _TB_BY_NAME[self.SLUG]
         flat = _synthetic_report(tb, readings={"ui_ref": 1.3468e-9})
-        # The run read the bench under test: the shared DUT and the copied fragment.
-        flat["environment"] = {
-            "netlist_closure": recorded_closure(tb.dut, bench / tb.netlist.name)
-        }
         (envelopes / "r.json").write_text(json.dumps(flat))
         # A spread limit is not in the request, so it matches for any ``limit``.
-        _body, request = klt.render_envelope(
-            tb, envelopes / "r.body.spice", spec_rows=run_envelope.spec_row_tags(tb)
-        )
-        (envelopes / "r.request.json").write_text(json.dumps(request))
+        (envelopes / "r.request.json").write_text(json.dumps(_verification_request(tb)))
         before = sorted(path.name for path in envelopes.iterdir())
 
         outcome: dict = {"manifest": manifest, "corners": len(flat["corners"]), "graded": []}
@@ -2449,10 +2506,7 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         report["corners"][0]["measurements"] = []
         report["corners"][0]["diagnostics"] = [{"code": "lost_shard", "message": "shard never returned"}]
         report.update(passed=report["corner_count"] - 1, errored=1)
-        report["environment"] = {
-            "remote": {"fleet": fleet},
-            "netlist_closure": recorded_closure(tb.dut, tb.netlist),
-        }
+        report["environment"]["remote"] = {"fleet": fleet}
         if mutate:
             mutate(report)
         directory = tb.experiment_dir / "envelopes"
@@ -2566,6 +2620,207 @@ class VerifyIncompleteFleetTests(unittest.TestCase):
         )
 
 
+class VerifySavedMeasurementsTests(unittest.TestCase):
+    """Issue #2065: a report that passes its grid is cited only if its saved
+    request's ``measurements`` are the list the bench yields today -- the
+    same formulas, limits and row tags in the same order. ``grid_problems``
+    grades the reported values under the bench's current names, so without
+    this a report taken with a formula the bench has since changed still
+    read PASS. Submission options may differ, and a grid that fails keeps
+    its own diagnostics."""
+
+    PASS = "PASS: whole-grid envelope passes klt sim and every harness check"
+    FAIL = "FAIL: 1 problem(s); do not cite this envelope"
+
+    def verify(self, slug="cml-driver-eye", *, bench=None, saved=None, status="pass"):
+        """``verify`` over one synthetic report per request of ``slug``,
+        saved as records ``r0``, ``r1``... beside the request ``write``
+        renders for the committed bench -- after ``saved(record_id,
+        request)`` edited it -- and graded against ``bench(tb)``: exit code
+        and the lines after the tables."""
+        root = make_temp_dir(self)
+        tb = _bench_in(root, slug)
+        directory = tb.experiment_dir / "envelopes"
+        directory.mkdir(parents=True)
+        tags = run_envelope.spec_row_tags(tb)
+        ids = []
+        for index, rate in enumerate(klt.request_rates(tb)):
+            record_id = f"r{index}"
+            _body, request = klt.render_envelope(
+                tb, directory / f"{record_id}.body.spice", rate=rate, spec_rows=tags
+            )
+            if saved:
+                saved(record_id, request)
+            report = _synthetic_report(tb, rate, status=status)
+            (directory / f"{record_id}.json").write_text(json.dumps(report))
+            (directory / f"{record_id}.request.json").write_text(json.dumps(request, indent=2))
+            ids.append(record_id)
+        out = io.StringIO()
+        with (
+            mock.patch.object(run_envelope, "REPO_ROOT", root),
+            mock.patch.object(
+                run_envelope, "load_testbench", return_value=bench(tb) if bench else tb
+            ),
+            contextlib.redirect_stdout(out),
+        ):
+            code = run_envelope.cmd_verify(slug, ids)
+        return code, [
+            line for line in out.getvalue().splitlines() if line.startswith(("PROBLEM", "PASS", "FAIL"))
+        ]
+
+    def refused(self, detail, record_id="r0"):
+        return [
+            f"PROBLEM: {record_id}: the saved request's measurements are not the bench's: {detail}",
+            self.FAIL,
+        ]
+
+    @staticmethod
+    def entry(request, name):
+        return next(entry for entry in request["measurements"] if entry["name"] == name)
+
+    def test_a_request_the_bench_still_yields_passes(self):
+        for slug in BENCHES:
+            with self.subTest(bench=slug):
+                self.assertEqual(self.verify(slug), (0, [self.PASS]))
+
+    def test_submission_options_may_differ(self):
+        def resubmitted(_record_id, request):
+            request["backend"] = "local"
+            request["options"]["timeout_s"] += 30
+            request["batch"]["capacity_wait_s"] = 1
+
+        self.assertEqual(self.verify(saved=resubmitted), (0, [self.PASS]))
+
+    def test_whole_grid_checks_the_saved_window_before_the_probe(self):
+        def stale_probe(_record_id, request):
+            entry = self.entry(request, "swing_c0")
+            entry["expr"] = entry["expr"].replace("outp_c0", "vd_c0")
+
+        def stale_both(record_id, request):
+            stale_probe(record_id, request)
+            request["analysis"]["args"] = "10e-12 40e-9 0 20e-12"
+
+        with self.assertRaisesRegex(klt.EnvelopeError, r"r0: the saved request's analysis .*40e-9"):
+            self.verify(saved=stale_both)
+        # Restoring only the window exposes the stale probe. Reuse the
+        # analysis that was checked when rebuilding the measurement list.
+        with mock.patch.object(klt, "analysis_for", wraps=klt.analysis_for) as resolve:
+            self.assertEqual(
+                self.verify(saved=stale_probe),
+                (1, self.refused("measurement 'swing_c0' differs in expr")),
+            )
+        resolve.assert_called_once()
+
+    def test_a_changed_formula_is_refused_in_each_form(self):
+        """A raw card counting a later edge, and a ``PARAM`` formula and an
+        ``expr`` each scaled."""
+        for name, form, old, new in (
+            ("ui_ref", "spice", "RISE=1", "RISE=2"),
+            ("dj_ui_c0", "spice", "/m_ui_ref", "/m_ui_ref/2"),
+            ("swing_c0", "expr", "10*(1-v(winc))", "5*(1-v(winc))"),
+        ):
+            def changed(tb, name=name, old=old, new=new):
+                self.assertIn(old, tb.measure[name])
+                return replace(tb, measure={**tb.measure, name: tb.measure[name].replace(old, new)})
+
+            with self.subTest(measurement=name):
+                self.assertEqual(
+                    self.verify(bench=changed),
+                    (1, self.refused(f"measurement {name!r} differs in {form}")),
+                )
+
+    def test_a_changed_bound_is_refused_although_the_readings_pass_both(self):
+        def relaxed(tb):
+            checks = {**tb.checks, "swing_c0": {**tb.checks["swing_c0"], "max": 0.7}}
+            return replace(tb, checks=checks)
+
+        self.assertEqual(
+            self.verify(bench=relaxed),
+            (1, self.refused("measurement 'swing_c0' differs in limits")),
+        )
+
+    def test_a_boolean_bound_is_not_the_number_python_equates_it_with(self):
+        """``False == 0.0`` and ``True == 1`` in Python, so a plain comparison
+        took either for the bench's bound, on whichever side it was."""
+        name = "trise_ui_c0"
+
+        def saved_as(**bounds):
+            return lambda _record_id, request: self.entry(request, name)["limits"].update(bounds)
+
+        def bench_with(**bounds):
+            return lambda tb: replace(
+                tb, checks={**tb.checks, name: {**tb.checks[name], **bounds}}
+            )
+
+        refused = (1, self.refused(f"measurement {name!r} differs in limits"))
+        for case, kwargs, expected in (
+            ("saved false", {"saved": saved_as(min=False)}, refused),
+            ("bench false", {"bench": bench_with(min=False)}, refused),
+            ("saved true", {"saved": saved_as(max=True), "bench": bench_with(max=1)}, refused),
+            # One number in two spellings is still one bound.
+            ("saved 0", {"saved": saved_as(min=0)}, (0, [self.PASS])),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self.verify(**kwargs), expected)
+
+    def test_a_changed_or_dropped_row_tag_is_refused(self):
+        def retagged(_record_id, request):
+            self.entry(request, "swing_c0")["spec_row"] = "2"
+
+        def untagged(_record_id, request):
+            del self.entry(request, "swing_c0")["spec_row"]
+
+        for saved in (retagged, untagged):
+            with self.subTest(saved=saved.__name__):
+                self.assertEqual(
+                    self.verify(saved=saved),
+                    (1, self.refused("measurement 'swing_c0' differs in spec_row")),
+                )
+
+    def test_a_different_order_or_length_is_refused(self):
+        def swapped(_record_id, request):
+            entries = request["measurements"]
+            entries[0], entries[1] = entries[1], entries[0]
+
+        def shortened(_record_id, request):
+            request["measurements"].pop()
+
+        def emptied(_record_id, request):
+            del request["measurements"]
+
+        tb = _TB_BY_NAME["cml-driver-eye"]
+        first, second = (entry["name"] for entry in klt.envelope_measurements(tb, "tran")[:2])
+        count = len(tb.measure)
+        for saved, detail in (
+            (swapped, f"entry 1 is {second!r} where the bench has {first!r}"),
+            (shortened, f"{count - 1} measurements where the bench has {count}"),
+            (emptied, "the request has no measurements list"),
+        ):
+            with self.subTest(saved=saved.__name__):
+                self.assertEqual(self.verify(saved=saved), (1, self.refused(detail)))
+
+    def test_only_the_stale_rate_slice_is_named(self):
+        slug = "cml-driver-eye-mask"
+        name = next(iter(_TB_BY_NAME[slug].checks))
+
+        def second_slice(record_id, request):
+            if record_id == "r1":
+                self.entry(request, name)["limits"] = {"max": 1e9}
+
+        self.assertEqual(
+            self.verify(slug, saved=second_slice),
+            (1, self.refused(f"measurement {name!r} differs in limits", "r1")),
+        )
+
+    def test_a_failing_grid_keeps_its_own_diagnostics(self):
+        def changed(tb):
+            return replace(tb, measure={**tb.measure, "swing_c0": f"({tb.measure['swing_c0']})"})
+
+        code, lines = self.verify(bench=changed, status="error")
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["PROBLEM: klt sim status 'error', not 'pass'", self.FAIL])
+
+
 class RepeatedRateEnvelopeTests(unittest.TestCase):
     """Issue #2042: both envelope commands load the bench through the shared
     loader, so a manifest that writes a rate twice is refused before a
@@ -2584,19 +2839,15 @@ class RepeatedRateEnvelopeTests(unittest.TestCase):
         root = make_temp_dir(self)
         bench = root / "sim" / self.SLUG / "testbench"
         shutil.copytree(SIM_DIR / self.SLUG / "testbench", bench)
+        committed = load_tb(bench)
         manifest = json.loads((bench / "tb.json").read_text())
         manifest["rates_mbps"] = rates
         (bench / "tb.json").write_text(json.dumps(manifest))
         envelopes = bench.parent / "envelopes"
         envelopes.mkdir()
-        committed = _TB_BY_NAME[self.SLUG]
         report = _synthetic_report(committed)
-        report["environment"] = {
-            "netlist_closure": recorded_closure(committed.dut, bench / committed.netlist.name)
-        }
         (envelopes / "r.json").write_text(json.dumps(report))
-        _body, request = _render(committed)
-        (envelopes / "r.request.json").write_text(json.dumps(request))
+        (envelopes / "r.request.json").write_text(json.dumps(_verification_request(committed)))
         before = sorted(p.name for p in envelopes.iterdir())
 
         outcome: dict = {"corners": len(report["corners"]), "graded": None}
@@ -2776,6 +3027,15 @@ class SavedAnalysisTests(unittest.TestCase):
         ):
             code = run_envelope.main(["verify", self.SLUG, *record_ids])
         return code, out.getvalue(), err.getvalue()
+
+    def test_verify_reuses_the_slice_analysis_for_measurement_cards(self):
+        """Both slices specify tran. Changing the unused default to op
+        must leave their saved .meas tran cards valid."""
+        tb = replace(self.tb, analyses=("op",))
+        with mock.patch.object(klt, "analysis_for", wraps=klt.analysis_for) as resolve:
+            code, out, err = self.verify(tb, [])
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertCountEqual([call.args[1] for call in resolve.call_args_list], tb.rates_mbps)
 
     def test_verify_refuses_a_bench_window_the_cited_slice_was_not_collected_over(self):
         """Only the bench's 270 Mbps stop time is changed, in memory, as an
@@ -3175,6 +3435,27 @@ class VerifySavedProcessTests(unittest.TestCase):
                     + self.FAIL.format(2),
                 )
 
+    def test_one_slice_reports_both_wrong_sections_and_a_stale_measurement(self):
+        path = self.requests[self.MASK][-1]
+        record_id = self.record_id(path)
+        entry = {"sections": list(CORNERS["tt"].sections)}
+        request = _resent(json.loads(path.read_text()), "ss", entry)
+        card = next(m for m in request["measurements"] if m["name"] == "ui_ref")
+        card["spice"] += " TD=1n"
+
+        for mode, ids in self.modes(self.MASK):
+            with self.subTest(mode=mode):
+                code, out, err = self.verify(self.MASK, ids, {path: request})
+                self.assertEqual((code, err), (1, ""))
+                self.assertEqual(
+                    out,
+                    self.passing(self.MASK, ids)
+                    + f"PROBLEM: {_section_problem(record_id, 'ss', entry)}\n"
+                    + f"PROBLEM: {record_id}: the saved request's measurements are not the bench's:"
+                    " measurement 'ui_ref' differs in spice\n"
+                    + self.FAIL.format(2),
+                )
+
     def test_a_reordered_process_axis_still_passes(self):
         (path,) = self.requests[self.REALMUX]
         reordered = json.loads(path.read_text())
@@ -3217,9 +3498,8 @@ class VerifySavedProcessTests(unittest.TestCase):
         directory = tb.experiment_dir / "envelopes"
         directory.mkdir(parents=True)
         report = _synthetic_report(tb, status=status)
-        report["environment"] = {
-            "netlist_closure": recorded_closure(tb.dut, tb.netlist) if proven else []
-        }
+        if not proven:
+            report["environment"]["netlist_closure"] = []
         (directory / "r.json").write_text(json.dumps(report))
         (directory / "r.request.json").write_text(json.dumps(request))
         out = io.StringIO()
@@ -3232,14 +3512,15 @@ class VerifySavedProcessTests(unittest.TestCase):
         return code, out.getvalue()
 
     def test_a_passing_grid_needs_a_request_that_sends_its_corners(self):
-        _body, request = _render(_TB_BY_NAME["cml-driver-eye"])
+        request = _verification_request(_TB_BY_NAME["cml-driver-eye"])
         code, out = self.synthetic(request)
         self.assertEqual(code, 0)
         self.assertTrue(out.splitlines()[-1].startswith("PASS:"), out)
-        # Keep the required analysis so verification reaches the process check.
+        # Remove only the process evidence, keeping the analysis and measurements.
+        del request["corners"]
         for axes in ({}, {"corners": {}}):
             with self.subTest(axes=axes):
-                code, out = self.synthetic({"analysis": request["analysis"], **axes})
+                code, out = self.synthetic({**request, **axes})
                 self.assertEqual(code, 1)
                 self.assertEqual(
                     out.splitlines()[-2:],
@@ -3254,7 +3535,7 @@ class VerifySavedProcessTests(unittest.TestCase):
         """The request is consulted for a grid that would otherwise pass: a
         report ``klt sim`` failed lists what it listed before, whatever its
         request sends."""
-        _body, request = _render(_TB_BY_NAME["cml-driver-eye"])
+        request = _verification_request(_TB_BY_NAME["cml-driver-eye"])
         as_saved = self.synthetic(request, status="fail")
         self.assertEqual(as_saved[0], 1)
         self.assertEqual(
@@ -3275,7 +3556,7 @@ class VerifySavedProcessTests(unittest.TestCase):
         separate evidence: a passing grid that fails both lists both, and
         only a failing grid stands in for the request's problem."""
         entry = {"sections": list(CORNERS["tt"].sections)}
-        typical = _resent(_render(_TB_BY_NAME["cml-driver-eye"])[1], "ss", entry)
+        typical = _resent(_verification_request(_TB_BY_NAME["cml-driver-eye"]), "ss", entry)
         for status, last in (
             ("pass", _section_problem("r", "ss", entry)),
             ("fail", "klt sim status 'fail', not 'pass'"),
@@ -3350,6 +3631,76 @@ class CitedEnvelopeTests(unittest.TestCase):
                 rate = run_envelope._slice_of(tb, request, path.stem)
                 reports.append((rate, json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
+
+    def test_verify_refuses_a_cited_report_once_the_bench_changes_a_probe(self):
+        """Issue #2065: ``swing_c0`` re-pointed from the single-ended
+        ``outp_c0`` to ``vd_c0``, the bench's OUTN minus OUTP. The cited
+        report still holds the single-ended readings, in limits under the
+        unchanged name, so only its saved request shows that the bench no
+        longer measures that. Both modes must name the record and fail; the
+        unchanged bench is the control."""
+        slug = "cml-driver-eye"
+        tb = load_tb(SIM_DIR / slug)
+        (cited,) = run_envelope.cited_reports(self.manifest, slug)
+        record_id = cited.stem
+        probed = tb.measure["swing_c0"].replace("outp_c0", "vd_c0")
+        self.assertNotEqual(probed, tb.measure["swing_c0"])
+        changed = replace(tb, measure={**tb.measure, "swing_c0": probed})
+        problem = (
+            f"PROBLEM: {record_id}: the saved request's measurements are not the"
+            " bench's: measurement 'swing_c0' differs in expr"
+        )
+        tables = set()
+        for mode, argv in (("manifest", [slug]), ("explicit", [slug, record_id])):
+            for bench, tail in (
+                (tb, ["PASS: whole-grid envelope passes klt sim and every harness check"]),
+                (changed, [problem, "FAIL: 1 problem(s); do not cite this envelope"]),
+            ):
+                out = io.StringIO()
+                with (
+                    self.subTest(mode=mode, changed=bench is changed),
+                    mock.patch.object(run_envelope, "load_testbench", return_value=bench),
+                    contextlib.redirect_stdout(out),
+                ):
+                    code = run_envelope.main(["verify", *argv])
+                    lines = out.getvalue().splitlines()
+                    self.assertEqual(lines[-len(tail):], tail)
+                    self.assertEqual(code, 0 if bench is tb else 1)
+                    tables.add("\n".join(lines[: -len(tail)]))
+        # The summary and graded rows are the report's, whatever the verdict.
+        self.assertEqual(len(tables), 1)
+
+    def test_every_cited_formula_is_held_to_the_bench(self):
+        """Each ``measure`` entry of each cited bench, changed on its own,
+        no longer matches the saved request, and the mismatch names that
+        entry (issue #2065): a raw card given a delay, a ``PARAM`` formula or
+        an ``expr`` put in brackets."""
+        forms = Counter()
+        for slug, report_path, _citation in self._cited():
+            tb = load_tb(SIM_DIR / slug)
+            request = json.loads(report_path.with_suffix(".request.json").read_text())
+            rate = run_envelope._slice_of(tb, request, report_path.stem)
+            kind = klt.analysis_for(tb, rate)[0]
+            tags = run_envelope.spec_row_tags(tb)
+            saved = request["measurements"]
+            self.assertIsNone(
+                klt.measurements_mismatch(saved, klt.envelope_measurements(tb, kind, tags))
+            )
+            by_name = {entry["name"]: entry for entry in saved}
+            for name, formula in tb.measure.items():
+                form = "spice" if "spice" in by_name[name] else "expr"
+                raw = form == "spice" and "PARAM='" not in by_name[name]["spice"]
+                forms["raw" if raw else "PARAM" if form == "spice" else "expr"] += 1
+                edited = f"{formula} TD=0" if raw else f"({formula})"
+                changed = replace(tb, measure={**tb.measure, name: edited})
+                with self.subTest(bench=slug, record=report_path.stem, measurement=name):
+                    self.assertEqual(
+                        klt.measurements_mismatch(
+                            saved, klt.envelope_measurements(changed, kind, tags)
+                        ),
+                        f"measurement {name!r} differs in {form}",
+                    )
+        self.assertTrue(all(forms[form] for form in ("raw", "PARAM", "expr")), forms)
 
     def test_cited_reports_keep_the_manifest_order_and_duplicates(self):
         files = [
