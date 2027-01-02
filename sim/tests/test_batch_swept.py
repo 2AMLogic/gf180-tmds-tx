@@ -19,7 +19,6 @@ keyed by request stem, and its submits are counted there too.
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import io
 import itertools
 import json
@@ -496,8 +495,10 @@ class StubKlt:
         class Report(dict):
             pass
 
-        def loads(text):
-            report = json.loads(text)
+        decode = batch_mod.decode_json
+
+        def track_report(text):
+            report = decode(text)
             if isinstance(report, dict):
                 report = Report(report)
                 decoded.append(weakref.ref(report))
@@ -510,10 +511,9 @@ class StubKlt:
             return launch(*args, **kwargs)
 
         with (
-            mock.patch.object(batch_mod, "json", wraps=json) as tracked,
+            mock.patch.object(batch_mod, "decode_json", track_report),
             mock.patch.object(batch_mod, "_exec_klt", side_effect=count_then_launch),
         ):
-            tracked.loads.side_effect = loads
             yield decoded, alive
 
 
