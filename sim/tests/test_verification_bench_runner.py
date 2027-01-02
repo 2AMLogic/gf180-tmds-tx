@@ -1,13 +1,11 @@
-"""``verification/_bench_runner.py`` refuses a bench run in which a test did not run (issue #2097).
+"""Check how ``verification/_bench_runner.py`` reads each leg's results (#2097, #2256).
 
     python3 -m unittest sim.tests.test_verification_bench_runner -v
 
-cocotb's ``get_results`` counts every ``<testcase>`` and looks only for
-``<failure>``, so a test skipped by ``skip=True`` or left out by
-``COCOTB_TEST_FILTER`` / ``COCOTB_TESTCASE`` is counted as one that passed.
-The runner printed ``PASS: real DUT passed the full bench`` and exited 0 on
-such a run. No committed bench skips a test, so the CI bench jobs never reach
-the refusal; these tests do.
+cocotb's ``get_results`` counts cases and failures but ignores skips. Before
+#2097, the runner could print ``PASS: real DUT passed the full bench`` when
+``skip=True``, ``COCOTB_TEST_FILTER`` or ``COCOTB_TESTCASE`` excluded tests.
+No committed bench skips a test, so these fixtures exercise the refusal.
 
 Icarus and cocotb are replaced by a stand-in that hands the runner a results
 file per leg, in the shape cocotb 2.0.1 writes, so this needs neither
@@ -40,18 +38,11 @@ OUTCOMES = {
 }
 
 
-def _get_results(results_xml: Path) -> tuple[int, int]:
-    """The counts ``cocotb_tools.runner.get_results`` returns: testcases, failures."""
-    cases = list(ElementTree.parse(results_xml).iter("testcase"))
-    return len(cases), sum(len(list(case.iter("failure"))) for case in cases)
-
-
 def _no_simulator(_sim: str) -> None:
     raise AssertionError("a test must patch get_runner")
 
 
 _cocotb_runner = types.ModuleType("cocotb_tools.runner")
-_cocotb_runner.get_results = _get_results
 _cocotb_runner.get_runner = _no_simulator
 with mock.patch.dict(
     sys.modules,
@@ -60,31 +51,32 @@ with mock.patch.dict(
     bench = load_script(REPO / "verification" / "_bench_runner.py", "bench_runner_under_test")
 
 
-class _Simulator:
-    """Stands in for cocotb's Icarus runner: builds nothing and returns the next leg's results."""
+class BenchRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = make_temp_dir(self)
+        get_runner = mock.patch.object(bench, "get_runner")
+        self.simulator = get_runner.start().return_value
+        self.addCleanup(get_runner.stop)
 
-    def __init__(self, results: list[Path]) -> None:
-        self._results = results
+    def run_leg(self, dut: Path, build_subdir: str) -> tuple[int, int]:
+        return bench.run_icarus(
+            bench_dir=self.tmp,
+            build_subdir=build_subdir,
+            verilog_sources=[dut],
+            hdl_toplevel="dut",
+            test_module="test_bench",
+        )
 
-    def build(self, **_kwargs: object) -> None:
-        pass
-
-    def test(self, **_kwargs: object) -> Path:
-        return self._results.pop(0)
-
-
-class SkippedTestsAreRefused(unittest.TestCase):
     def run_bench(self, *legs: str, flags: tuple[str, ...] = ()) -> tuple[object, str]:
         """Run the three-leg plan over one results file per leg, each a string
         of outcome letters. Returns (exit code or SystemExit payload, stdout)."""
-        tmp = make_temp_dir(self)
         results = []
         for index, outcomes in enumerate(legs):
             cases = "".join(
                 f'<testcase name="test_{n}" classname="test_bench">{OUTCOMES[o]}</testcase>'
                 for n, o in enumerate(outcomes)
             )
-            path = tmp / f"leg{index}.xml"
+            path = self.tmp / f"leg{index}.xml"
             path.write_text(
                 f'<testsuites name="results"><testsuite name="all">{cases}</testsuite>'
                 "</testsuites>",
@@ -92,18 +84,10 @@ class SkippedTestsAreRefused(unittest.TestCase):
             )
             results.append(path)
 
-        def run_leg(dut: Path, build_subdir: str) -> tuple[int, int]:
-            return bench.run_icarus(
-                bench_dir=tmp,
-                build_subdir=build_subdir,
-                verilog_sources=[dut],
-                hdl_toplevel="dut",
-                test_module="test_bench",
-            )
+        self.simulator.test.side_effect = results
 
         out = io.StringIO()
         with (
-            mock.patch.object(bench, "get_runner", return_value=_Simulator(results)),
             mock.patch.object(sys, "argv", ["runner.py", *flags]),
             contextlib.redirect_stdout(out),
         ):
@@ -113,7 +97,7 @@ class SkippedTestsAreRefused(unittest.TestCase):
                     test_module="test_bench",
                     good_dut=REPO / "rtl" / "dut.v",
                     broken_dut=REPO / "verification" / "dut_broken.v",
-                    run_leg=run_leg,
+                    run_leg=self.run_leg,
                     good_legs=[bench.Leg(build_subdir="good")],
                 )
             except SystemExit as exc:
@@ -126,17 +110,68 @@ class SkippedTestsAreRefused(unittest.TestCase):
         self.assertNotIn("PASS", stdout)
 
     def test_full_run_passes(self):
-        code, stdout = self.run_bench("ppp", "pfp")
+        with mock.patch.object(ElementTree, "parse", wraps=ElementTree.parse) as parse:
+            code, stdout = self.run_bench("ppp", "pfp")
+        self.assertEqual(
+            parse.call_args_list,
+            [mock.call(self.tmp / "leg0.xml"), mock.call(self.tmp / "leg1.xml")],
+        )
         self.assertEqual(code, 0)
         self.assertIn("real DUT: 3 test(s), 0 failed", stdout)
         self.assertIn("PASS: real DUT passed the full bench.", stdout)
         self.assertIn("PASS: negative control correctly failed (1/3 test(s)).", stdout)
         self.assertIn("OVERALL: PASS", stdout)
 
+    def test_counts_match_cocotb(self):
+        results = self.tmp / "results.xml"
+        results.write_text(
+            """<testsuites>
+                <testcase><failure/></testcase>
+                <testsuite>
+                    <failure/>
+                    <testcase/>
+                    <testcase><failure/><failure/></testcase>
+                </testsuite>
+                <testsuite>
+                    <testcase/>
+                    <testcase><failure/></testcase>
+                </testsuite>
+            </testsuites>""",
+            encoding="utf-8",
+        )
+        self.simulator.test.return_value = results
+        # cocotb 2.0.1 counts only cases in suites and every failure in a case.
+        self.assertEqual(self.run_leg(Path("dut.v"), "good"), (4, 3))
+
+    def test_skips_are_counted_across_the_whole_tree(self):
+        results = self.tmp / "results.xml"
+        results.write_text(
+            "<testsuites><testsuite><testcase/></testsuite><skipped/></testsuites>",
+            encoding="utf-8",
+        )
+        self.simulator.test.return_value = results
+        with self.assertRaises(SystemExit) as error:
+            self.run_leg(Path("dut.v"), "good")
+        self.assertEqual(
+            error.exception.code,
+            "ERROR: 1 of 1 tests did not run in 'good' (skipped or filtered out)",
+        )
+
+    def test_missing_results(self):
+        missing = self.tmp / "missing.xml"
+        self.simulator.test.return_value = missing
+        with self.assertRaises(RuntimeError) as error:
+            self.run_leg(Path("dut.v"), "good")
+        self.assertEqual(
+            str(error.exception),
+            f"ERROR: Simulation terminated abnormally. Results file {missing} not found.",
+        )
+
     def test_filtered_run_is_refused(self):
         # The selected test passes on the real DUT (and would fail on the
         # broken one), which used to print OVERALL: PASS.
         code, stdout = self.run_bench("sps", "sfs")
+        self.simulator.test.assert_called_once()
         self.assert_refused(
             code, stdout, "ERROR: 2 of 3 tests did not run in 'good' (skipped or filtered out)"
         )

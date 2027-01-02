@@ -17,7 +17,7 @@
         "role": "testbench",
         "path": "verification/_bench_runner.py",
         "passed": true,
-        "content_hash": "sha256:1ef3351180bd3fb4aaa6fd4ffca922f5ad8f424a469baedbb7e0478520f44d96"
+        "content_hash": "sha256:674774607d0c5d1a38161b5a0024524fbc8e7a15338cd3231ed7d28f4a02e065"
       },
       {
         "check": "present",
