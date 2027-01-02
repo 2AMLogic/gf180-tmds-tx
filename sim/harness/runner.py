@@ -962,7 +962,7 @@ def _simulate_point(
     started = time.monotonic()
     try:
         proc = subprocess.run(
-            [ngspice, "-b", str(deck_path)],
+            [ngspice, "-b", deck_path.name],
             capture_output=True,
             text=True,
             timeout=timeout_s,
