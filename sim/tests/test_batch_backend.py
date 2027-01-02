@@ -527,6 +527,9 @@ class MeasurementTranslationTests(unittest.TestCase):
         expected = envelope_mod.translate_measurements(self.eye, kind="tran")
         with (
             mock.patch.object(
+                request_inputs_mod, "_check_shape", wraps=request_inputs_mod._check_shape
+            ) as check_shape,
+            mock.patch.object(
                 request_inputs_mod,
                 "translate_measurements",
                 wraps=request_inputs_mod.translate_measurements,
@@ -536,6 +539,9 @@ class MeasurementTranslationTests(unittest.TestCase):
             ) as tag,
         ):
             measurements = batch_mod._measurements(self.eye, "tran")
+        self.assertEqual(
+            [call.args[1:] for call in check_shape.call_args_list], list(self.eye.measure.items())
+        )
         # No node rewrites and no ``spec_row`` tags: those are the PEX
         # generator's and the envelope's.
         translate.assert_called_once_with(self.eye, node_rewrites=(), kind="tran")
