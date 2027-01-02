@@ -73,7 +73,7 @@ from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
-from harness.corners import CORNERS, resolve_corners, resolve_grid  # noqa: E402
+from harness.corners import CORNERS, RequestCornerError, resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb, validate_transient  # noqa: E402
 
@@ -311,6 +311,21 @@ class TagAndLimitTests(unittest.TestCase):
 
 
 class ParameterSliceTests(unittest.TestCase):
+    def test_rateless_request_must_use_the_declared_sweep_columns(self):
+        tb = _ALL_TB_BY_NAME["pad-cap-budget"]
+        grid = klt.resolve_envelope_grid(tb)
+        _, request = _render(tb)
+        self.assertEqual(klt.process_problems(request, tb, grid, "r"), [])
+        params = request["corners"]["params"]
+        params["rate_val"] = params.pop("vdd_val")
+        self.assertEqual(
+            klt.process_problems(request, tb, grid, "r"),
+            [
+                "r: the saved request's corners.params: missing column 'vdd_val'",
+                "r: the saved request's corners.params: unexpected column 'rate_val'",
+            ],
+        )
+
     def test_removed_singleton_sweep_cannot_pass_as_the_default_grid(self):
         tb = _ALL_TB_BY_NAME["pad-cap-budget"]
         swept = replace(tb, envelope_sweeps={"cmetal_outp": (1e-15,)})
@@ -373,6 +388,18 @@ class ParameterSliceTests(unittest.TestCase):
 
 
 class DutySweepTests(unittest.TestCase):
+    def test_one_missing_combination_leaves_every_individual_axis_intact(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        _, request = _render(tb)
+        for column in request["corners"]["params"].values():
+            value = column.pop(0)
+            self.assertIn(value, column)
+        self.assertEqual(
+            klt.process_problems(request, tb, klt.resolve_envelope_grid(tb), "r"),
+            [("r: the saved request's corners.params: missing row"
+              " (vdd_val=2.97, rate_val=270.0, duty_pct=50)")],
+        )
+
     def test_each_duty_has_every_supply_at_270_mbps(self):
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
         _, request = _render(tb)
@@ -3016,8 +3043,9 @@ class SavedAnalysisTests(unittest.TestCase):
 
     def test_the_rate_is_selected_from_the_decoded_request_without_a_read(self):
         def slice_of(tb, rates):
-            request = {"corners": {"params": {klt.RATE_PARAM: rates}}}
-            return run_envelope._slice_of(tb, request, "no-such-record")
+            params = {klt.RATE_PARAM: rates, klt.SUPPLY_PARAM: list(range(len(rates)))}
+            request = {"corners": {"params": params}}
+            return run_envelope._slice_of(tb, request, "no-such-record")[0]
 
         def no_read(*_args, **_kwargs):
             raise AssertionError("_slice_of read a file")
@@ -3029,25 +3057,27 @@ class SavedAnalysisTests(unittest.TestCase):
             mock.patch("builtins.open", no_read),
         ):
             self.assertEqual(slice_of(self.tb, [270.0, 270.0, 270.0]), 270.0)
-            for rates in ([270.0, 742.5], []):
+            with self.assertRaisesRegex(RequestCornerError, "corners.params contains no rows"):
+                slice_of(self.tb, [])
+            for rates in ([270.0, 742.5], [270.0, 270.0, 742.5]):
                 with self.subTest(rates=rates), self.assertRaises(SystemExit) as refused:
                     slice_of(self.tb, rates)
                 self.assertEqual(
                     refused.exception.code,
-                    f"no-such-record: expected one rate in a per-rate request, found {rates}",
+                    f"no-such-record: expected one rate in a per-rate request, found {sorted(set(rates))}",
                 )
             # A whole-grid bench has no slice, whatever its request sweeps.
             whole_grid = _TB_BY_NAME["cml-driver-eye"]
             self.assertIsNone(slice_of(whole_grid, [270.0, 742.5]))
             self.assertIsNone(slice_of(whole_grid, [[]]))
-            self.assertIsNone(run_envelope._slice_of(whole_grid, {}, "no-such-record"))
+            self.assertEqual(run_envelope._slice_of(whole_grid, {}, "no-such-record"), (None, None))
 
     def test_the_cited_slices_ran_the_analysis_their_bench_resolves(self):
         """Both archived slices are accepted as saved -- the fast one over
         its documented 300 ns window, not the 205 ns its bench declares."""
         seen = {}
         for record_id, request in self.requests.items():
-            rate = run_envelope._slice_of(self.tb, request, record_id)
+            rate, _ = run_envelope._slice_of(self.tb, request, record_id)
             analysis = run_envelope._saved_analysis(self.tb, rate, request, record_id)
             self.assertEqual(analysis, klt.analysis_for(self.tb, rate))
             self.assertEqual(analysis, (request["analysis"]["kind"], request["analysis"]["args"]))
@@ -3060,7 +3090,7 @@ class SavedAnalysisTests(unittest.TestCase):
     def test_missing_or_different_analysis_data_is_refused_by_id_with_both_values(self):
         absent = object()
         for record_id, request in self.requests.items():
-            rate = run_envelope._slice_of(self.tb, request, record_id)
+            rate, _ = run_envelope._slice_of(self.tb, request, record_id)
             kind, args = klt.analysis_for(self.tb, rate)
             expected = json.dumps({"kind": kind, "args": args})
             step, stop, rest = args.split(None, 2)
@@ -3146,7 +3176,7 @@ class SavedAnalysisTests(unittest.TestCase):
         stale_id, stale_request = next(
             (record_id, request)
             for record_id, request in self.requests.items()
-            if run_envelope._slice_of(self.tb, request, record_id) == self.RATE
+            if run_envelope._slice_of(self.tb, request, record_id)[0] == self.RATE
         )
         kind, stale_args = self.STALE_LINE.split(None, 1)
         directory = self.tb.experiment_dir / "envelopes"
@@ -3237,17 +3267,19 @@ class ProcessProblemTests(unittest.TestCase):
         self.assertEqual(len(requests), 5, "one per whole-grid bench, two for the mask bench")
         for tb, rate, request in requests:
             with self.subTest(bench=tb.name, rate=rate):
-                self.assertEqual(klt.process_problems(request, tb, "r"), [])
+                grid = klt.resolve_envelope_grid(tb, rate)
+                self.assertEqual(klt.process_problems(request, tb, grid, "r"), [])
 
     def test_only_null_leaves_the_declared_process_axis_in_effect(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
+        grid = klt.resolve_envelope_grid(tb)
         _body, request = _render(tb)
-        self.assertEqual(klt.process_problems({**request, "_explicit_points": None}, tb, "r"), [])
+        self.assertEqual(klt.process_problems({**request, "_explicit_points": None}, tb, grid, "r"), [])
         for points in ([], {}, False, 0, ""):
             with self.subTest(points=points):
                 saved = {**request, "_explicit_points": points}
                 self.assertEqual(
-                    klt.process_problems(saved, tb, "r"),
+                    klt.process_problems(saved, tb, grid, "r"),
                     ["r: the saved request overrides corners.process with _explicit_points"],
                 )
 
@@ -3255,6 +3287,7 @@ class ProcessProblemTests(unittest.TestCase):
         """The grid check places each reported point by its own coordinates,
         so the order a request lists its corners in is not evidence."""
         for tb, rate, request in self.rendered():
+            grid = klt.resolve_envelope_grid(tb, rate)
             processes = request["corners"]["process"]
             for label, order in (
                 ("reversed", processes[::-1]),
@@ -3264,14 +3297,15 @@ class ProcessProblemTests(unittest.TestCase):
                     doctored = copy.deepcopy(request)
                     doctored["corners"]["process"] = copy.deepcopy(order)
                     self.assertNotEqual(doctored, request)
-                    self.assertEqual(klt.process_problems(doctored, tb, "r"), [])
+                    self.assertEqual(klt.process_problems(doctored, tb, grid, "r"), [])
 
     def test_sections_of_another_corner_are_named_by_id_and_corner(self):
         """Every request x every process name x the four edits: each left
         the request naming the bench's five corners and each is one problem."""
         changes = 0
         for tb, rate, request in self.rendered():
-            for corner in resolve_corners(tb.corners):
+            grid = klt.resolve_envelope_grid(tb, rate)
+            for corner in grid.corners:
                 for label, entry in _section_cases(corner.name).items():
                     with self.subTest(bench=tb.name, rate=rate, corner=corner.name, case=label):
                         doctored = _resent(request, corner.name, entry)
@@ -3280,7 +3314,7 @@ class ProcessProblemTests(unittest.TestCase):
                             [process["name"] for process in request["corners"]["process"]],
                         )
                         self.assertEqual(
-                            klt.process_problems(doctored, tb, "20270101-000000-abcdef0"),
+                            klt.process_problems(doctored, tb, grid, "20270101-000000-abcdef0"),
                             [_section_problem("20270101-000000-abcdef0", corner.name, entry)],
                         )
                         changes += 1
@@ -3288,6 +3322,7 @@ class ProcessProblemTests(unittest.TestCase):
 
     def test_a_missing_repeated_or_foreign_corner_is_counted(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
+        grid = klt.resolve_envelope_grid(tb)
         _body, request = _render(tb)
         processes = request["corners"]["process"]
         by_name = {process["name"]: process for process in processes}
@@ -3319,16 +3354,17 @@ class ProcessProblemTests(unittest.TestCase):
             with self.subTest(case=label):
                 doctored = copy.deepcopy(request)
                 doctored["corners"]["process"] = copy.deepcopy(sent)
-                self.assertEqual(klt.process_problems(doctored, tb, "r"), problems)
+                self.assertEqual(klt.process_problems(doctored, tb, grid, "r"), problems)
 
     def test_the_bench_decides_which_corners_are_owed(self):
         """A bench sweeping its own corner list is owed that list: the
         default five are then four missing corners and three foreign ones."""
         tb = _TB_BY_NAME["cml-driver-eye"]
         narrowed = replace(tb, corners=("tt", "res_ss", "ss"))
-        self.assertEqual(klt.process_problems(_render(narrowed)[1], narrowed, "r"), [])
+        grid = klt.resolve_envelope_grid(narrowed)
+        self.assertEqual(klt.process_problems(_render(narrowed)[1], narrowed, grid, "r"), [])
         self.assertEqual(
-            klt.process_problems(_render(tb)[1], narrowed, "r"),
+            klt.process_problems(_render(tb)[1], narrowed, grid, "r"),
             [
                 _count_problem("r", "res_ss", 0, 1),
                 _count_problem("r", "ff", 1, 0),
@@ -3339,13 +3375,14 @@ class ProcessProblemTests(unittest.TestCase):
 
     def test_a_request_with_no_process_axis_is_refused(self):
         tb = _TB_BY_NAME["cml-driver-eye"]
+        grid = klt.resolve_envelope_grid(tb)
         for request in (
             {}, {"corners": None}, {"corners": []}, {"corners": {}},
             {"corners": {"process": None}}, None, [], "request",
         ):
             with self.subTest(request=request):
                 self.assertEqual(
-                    klt.process_problems(request, tb, "r"),
+                    klt.process_problems(request, tb, grid, "r"),
                     ["r: the saved request's corners.process is None,"
                      " not a list of named section bundles"],
                 )
@@ -3355,7 +3392,7 @@ class ProcessProblemTests(unittest.TestCase):
             ("an unknown corner", [{"name": "slow", "sections": ["ss"]}], "corners.process names 'slow',"),
         ):
             with self.subTest(processes=label):
-                (problem,) = klt.process_problems({"corners": {"process": processes}}, tb, "r")
+                (problem,) = klt.process_problems({"corners": {"process": processes}}, tb, grid, "r")
                 self.assertTrue(problem.startswith(f"r: the saved request's {detail}"), problem)
 
 
@@ -3451,6 +3488,78 @@ class VerifySavedProcessTests(unittest.TestCase):
         self.assertGreaterEqual(cited, 2 * 3)
         self.assertEqual(cited, 2 * sum(len(paths) for paths in self.requests.values()))
 
+    def test_each_declared_grid_is_resolved_once_for_the_request_and_report(self):
+        for slug in ("cml-driver-eye", self.MASK):
+            with (
+                self.subTest(bench=slug),
+                mock.patch.object(klt, "resolve_envelope_grid", wraps=klt.resolve_envelope_grid) as resolve,
+            ):
+                code, out, err = self.verify(slug, [])
+                self.assertEqual((code, err), (0, ""), out)
+                self.assertCountEqual(
+                    [call.args[1] for call in resolve.call_args_list],
+                    klt.request_rates(_TB_BY_NAME[slug]),
+                )
+
+    def test_five_requested_points_cannot_back_a_ninety_point_report(self):
+        slug = "cml-driver-eye"
+        (path,) = self.requests[slug]
+        request = json.loads(path.read_text())
+        corners = request["corners"]
+        corners["temperature_c"] = [27]
+        corners["params"] = {"vdd_val": [3.3], "rate_val": [270]}
+        for mode, ids in self.modes(slug):
+            with self.subTest(mode=mode):
+                summary = self.passing(slug, ids)
+                code, out, err = self.verify(slug, ids, {path: request})
+                self.assertEqual((code, err), (1, ""))
+                self.assertTrue(out.startswith(summary), out)
+                problems = out.removeprefix(summary)
+                for axis in ("temperature_c", "params"):
+                    self.assertIn(
+                        f"PROBLEM: {self.record_id(path)}: the saved request's corners.{axis}",
+                        problems,
+                    )
+                for coordinate in ("-40", "125", "vdd_val=2.97", "rate_val=742.5"):
+                    self.assertIn(coordinate, problems)
+
+    def test_slice_reports_missing_and_unexpected_coordinates_in_both_modes(self):
+        path = self.requests[self.MASK][-1]
+        for axis, replacement, differences in (
+            ("temperature_c", [-40, 27, 124], ("missing 125", "unexpected 124")),
+            ("vdd_val", [2.971, 3.3, 3.63], (
+                "missing row (vdd_val=2.97, rate_val=270.0)",
+                "unexpected row (vdd_val=2.971, rate_val=270.0)",
+            )),
+        ):
+            request = json.loads(path.read_text())
+            corners = request["corners"]
+            target = corners if axis == "temperature_c" else corners["params"]
+            target[axis] = replacement
+            for mode, ids in self.modes(self.MASK):
+                with self.subTest(axis=axis, mode=mode):
+                    code, out, err = self.verify(self.MASK, ids, {path: request})
+                    self.assertEqual((code, err), (1, ""))
+                    problems = out.split("PROBLEM: ", 1)[1]
+                    self.assertIn(self.record_id(path), problems)
+                    for coordinate in differences:
+                        self.assertIn(coordinate, problems)
+
+    def test_malformed_slice_rate_is_a_named_row_error_in_both_modes(self):
+        path = self.requests[self.MASK][-1]
+        request = json.loads(path.read_text())
+        for bad in (None, [], {}, False, "270", float("inf")):
+            request["corners"]["params"]["rate_val"][1] = bad
+            for mode, ids in self.modes(self.MASK):
+                with self.subTest(rate=bad, mode=mode), mock.patch.object(klt, "evaluate_results") as grade:
+                    code, out, err = self.verify(self.MASK, ids, {path: request})
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertTrue(out.endswith(
+                        f"PROBLEM: {self.record_id(path)}: the saved request's"
+                        " corners.params row 2 must contain finite numbers\n" + self.FAIL.format(1)
+                    ), out)
+                    grade.assert_not_called()
+
     def test_repeated_sweep_row_fails_by_record_in_both_modes(self):
         for slug in ("cml-driver-eye", self.MASK):
             path = self.requests[slug][-1]
@@ -3485,16 +3594,20 @@ class VerifySavedProcessTests(unittest.TestCase):
                 for name, column in params.items():
                     self.assertIn(f"{name}={len(column)}", out)
 
-    def test_reordered_columns_with_one_rate_across_supplies_still_pass(self):
-        path = self.requests[self.MASK][-1]
-        request = json.loads(path.read_text())
-        corners = request["corners"]
-        corners["params"] = dict(reversed(corners["params"].items()))
-        for mode, ids in self.modes(self.MASK):
-            with self.subTest(mode=mode):
-                clean = self.verify(self.MASK, ids)
-                self.assertEqual(clean[0], 0)
-                self.assertEqual(self.verify(self.MASK, ids, {path: request}), clean)
+    def test_reordered_axes_rows_and_keys_still_pass(self):
+        for slug in ("cml-driver-eye", self.MASK):
+            path = self.requests[slug][-1]
+            request = json.loads(path.read_text())
+            corners = request["corners"]
+            corners["temperature_c"] = [str(t) for t in reversed(corners["temperature_c"])]
+            corners["params"] = {
+                key: column[::-1] for key, column in reversed(corners["params"].items())
+            }
+            for mode, ids in self.modes(slug):
+                with self.subTest(bench=slug, mode=mode):
+                    clean = self.verify(slug, ids)
+                    self.assertEqual(clean[0], 0)
+                    self.assertEqual(self.verify(slug, ids, {path: request}), clean)
 
     def test_explicit_points_override_a_valid_process_axis_in_both_modes(self):
         """Keep the declared ss sections intact. Only the worker point
@@ -3762,7 +3875,7 @@ class CitedEnvelopeTests(unittest.TestCase):
                 report_path,
                 spec_rows=run_envelope.spec_row_tags(tb),
                 slice_of=lambda request, tb=tb, record_id=report_path.stem: (
-                    run_envelope._slice_of(tb, request, record_id)
+                    run_envelope._slice_of(tb, request, record_id)[0]
                 ),
             )
 
@@ -3774,7 +3887,7 @@ class CitedEnvelopeTests(unittest.TestCase):
             for cited in run_envelope.cited_reports(self.manifest, slug):
                 path = REPO / cited
                 request = json.loads(path.with_suffix(".request.json").read_text())
-                rate = run_envelope._slice_of(tb, request, path.stem)
+                rate, _ = run_envelope._slice_of(tb, request, path.stem)
                 reports.append((rate, json.loads(path.read_text())))
             self.assertEqual(klt.grid_problems(reports, tb), [], slug)
 
@@ -3825,7 +3938,7 @@ class CitedEnvelopeTests(unittest.TestCase):
         for slug, report_path, _citation in self._cited():
             tb = load_tb(SIM_DIR / slug)
             request = json.loads(report_path.with_suffix(".request.json").read_text())
-            rate = run_envelope._slice_of(tb, request, report_path.stem)
+            rate, _ = run_envelope._slice_of(tb, request, report_path.stem)
             kind = klt.analysis_for(tb, rate)[0]
             tags = run_envelope.spec_row_tags(tb)
             saved = request["measurements"]

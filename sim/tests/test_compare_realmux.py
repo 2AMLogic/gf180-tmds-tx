@@ -1116,6 +1116,25 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 self.assertIn(f"request declares {points} points", out)
                 self.assertNotIn("PROBLEM", out)
 
+    def test_both_readers_reject_repeated_or_invalid_temperatures_before_expansion(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        grid = klt.resolve_envelope_grid(tb)
+        request = cmp_mod.load_request(FULL_GRID_ID)
+        for temperatures in (
+            [-40, 27, 125, 125], [-40, 27, 125, "27"], [False], [None], ["nan"],
+            [float("inf")], [10**400], [], "125", None,
+        ):
+            with self.subTest(temperatures=temperatures):
+                request["corners"]["temperature_c"] = temperatures
+                with mock.patch.object(cmp_mod, "load_request", return_value=request):
+                    code, out, err = _run(FULL_GRID_ID)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("corners.temperature_c", err)
+                self.assertEqual(
+                    klt.process_problems(request, tb, grid, FULL_GRID_ID),
+                    [f"{FULL_GRID_ID}: {err.removeprefix('error: ').strip()}"],
+                )
+
     def test_doctored_archived_request_is_refused_in_the_verifiers_words(self):
         """Issue #2184 on the cited record: with typical sections saved as
         ``ss`` and the report untouched, the comparison still declared 180
@@ -1124,10 +1143,11 @@ class CommittedEnvelopeTests(unittest.TestCase):
         through one function, so they refuse it in the same words. Doctored
         in memory: the archive is append-only evidence."""
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        grid = klt.resolve_envelope_grid(tb)
         request = cmp_mod.load_request(FULL_GRID_ID)
         path = cmp_mod.DUTY_ENVELOPES / f"{FULL_GRID_ID}.request.json"
         archived = path.read_bytes()
-        self.assertEqual(klt.process_problems(request, tb, FULL_GRID_ID), [])
+        self.assertEqual(klt.process_problems(request, tb, grid, FULL_GRID_ID), [])
         worker = {
             "process": "ss",
             "temperature_c": 125,
@@ -1154,7 +1174,7 @@ class CommittedEnvelopeTests(unittest.TestCase):
             with self.subTest(case=label):
                 refusal = error.removeprefix("error: ").rstrip("\n")
                 self.assertEqual(
-                    klt.process_problems(saved, tb, FULL_GRID_ID), [f"{FULL_GRID_ID}: {refusal}"]
+                    klt.process_problems(saved, tb, grid, FULL_GRID_ID), [f"{FULL_GRID_ID}: {refusal}"]
                 )
                 with mock.patch.object(cmp_mod, "load_request", return_value=saved):
                     self.assertEqual(_run(FULL_GRID_ID), (1, "", error))

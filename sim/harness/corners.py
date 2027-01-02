@@ -243,6 +243,26 @@ def saved_request_processes(request: object) -> list[str]:
     return [corner.name for corner in sent]
 
 
+def request_temperatures(values: object) -> tuple[float, ...]:
+    """Read the temperatures before a set of points can hide a repeat.
+
+    A saved request can spell a number as a string. Compare the resulting
+    temperatures so that 27 and "27" still describe just one coordinate.
+    """
+    from .testbench import finite_float
+
+    field = "the saved request's corners.temperature_c"
+    if not isinstance(values, list) or not values:
+        raise RequestCornerError(f"{field} must be a nonempty list")
+    try:
+        temperatures = tuple(finite_float(value, field=field) for value in values)
+    except ValueError as exc:
+        raise RequestCornerError(str(exc)) from exc
+    if len(set(temperatures)) != len(temperatures):
+        raise RequestCornerError(f"{field} contains repeated temperatures: {values!r}")
+    return temperatures
+
+
 def request_param_rows(params: object, *names: str) -> list[tuple[float, ...]]:
     """Read aligned ``corners.params`` rows in the caller's column order.
 

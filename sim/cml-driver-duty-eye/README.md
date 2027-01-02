@@ -115,7 +115,9 @@ sent as `ss` would be compared with the realmux slow corner (#2184). The
 reader is `corners.saved_request_processes`, the one `verify` uses. A
 custom duty request may send any subset of the harness corners, as the
 nominal runs send `tt` alone, but each under its own bundle. Only `verify`
-requires all five.
+requires all five. Both commands require a nonempty list of distinct
+finite temperatures. The comparator accepts a single nominal temperature
+such as 27 °C, while `verify` requires every temperature in the bench grid.
 
 All `corners.params` columns must have the same length. Each combination
 of supply, rate and duty must be unique, and every rate must be 270 Mbps.

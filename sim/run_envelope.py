@@ -43,8 +43,9 @@ beside it. Before a whole grid can pass, its saved request must specify
 the analysis the bench resolves now. For a sliced bench, ``verify`` checks
 and displays the analysis for each rate. A mismatch names both analyses.
 Each saved request must also send every process corner once with its
-model sections in order and sweep distinct rows of aligned parameter
-columns. A non-null ``_explicit_points`` would replace
+model sections in order, every temperature once, and exactly the bench's
+aligned parameter rows for that grid or rate slice. A non-null
+``_explicit_points`` would replace
 that grid, so ``harness.klt_envelope.process_problems`` rejects it.
 """
 
@@ -60,7 +61,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SIM_DIR = REPO_ROOT / "sim"
 sys.path.insert(0, str(SIM_DIR))
 
-from harness import klt_envelope  # noqa: E402
+from harness import corners, klt_envelope  # noqa: E402
 from harness.batch import (  # noqa: E402
     engine_version_from_report,
     fleet_receipts,
@@ -198,18 +199,28 @@ def cmd_write(slug: str, record_id: str | None, rate: float | None) -> int:
     return 0
 
 
-def _slice_of(tb, request: dict, record_id: str) -> float | None:
-    """The rate ``record_id``'s saved request was built for, or None for a
-    whole-grid bench. ``request`` is that request already decoded: this
-    selects a rate and reads no file."""
+def _slice_of(
+    tb, request: dict, record_id: str
+) -> tuple[float | None, list[tuple[float, ...]] | None]:
+    """Select one rate from validated rows and keep them for the grid check.
+
+    A whole-grid bench needs no rate lookup. Its rows are read with the
+    other request axes, even for a bench with no rate column at all.
+    """
     if not tb.analyses_by_rate:
-        return None
-    rates = set((request.get("corners") or {}).get("params", {}).get(klt_envelope.RATE_PARAM, []))
+        return None, None
+    block = request.get("corners")
+    params = block.get("params") if isinstance(block, dict) else None
+    rows = corners.request_param_rows(params)
+    if klt_envelope.RATE_PARAM not in params:
+        raise corners.RequestCornerError(f"corners.params is missing {klt_envelope.RATE_PARAM!r}")
+    index = tuple(params).index(klt_envelope.RATE_PARAM)
+    rates = {row[index] for row in rows}
     if len(rates) != 1:
         raise SystemExit(
             f"{record_id}: expected one rate in a per-rate request, found {sorted(rates)}"
         )
-    return rates.pop()
+    return rates.pop(), rows
 
 
 def _saved_analysis(tb, rate: float | None, request: dict, record_id: str) -> tuple[str, str]:
@@ -259,7 +270,7 @@ def _print_rows(report: dict, tb, definitions: list[dict]) -> None:
 
 
 def _read_report(
-    tb, path: Path, spec_rows: dict[str, str]
+    tb, path: Path, spec_rows: dict[str, str], grids: dict[float | None, corners.ResolvedGrid]
 ) -> tuple[float | None, dict, list[str]]:
     """Print one report's summary and graded rows. Return the rate, report
     and any problems with the saved corners and measurements.
@@ -282,7 +293,6 @@ def _read_report(
         stamp = worker_pdk(receipt).get("stamp_text")
         stamps.add(stamp if isinstance(stamp, str) and stamp else "unreported")
     request = json.loads(path.with_suffix(".request.json").read_text())
-    rate = _slice_of(tb, request, path.stem)
     print(
         f"{path.relative_to(REPO_ROOT)}: status {report.get('status')},"
         f" {report.get('corner_count')} corners ({report.get('passed')} passed,"
@@ -291,6 +301,10 @@ def _read_report(
         f" {engine} {location},"
         f" worker PDK {', '.join(sorted(stamps)) or 'unreported'}"
     )
+    try:
+        rate, rows = _slice_of(tb, request, path.stem)
+    except corners.RequestCornerError as exc:
+        return None, report, [f"{path.stem}: the saved request's {exc}"]
     # A failed whole-grid run still needs its rows and grid diagnostics,
     # even if the request lacks an analysis.
     if rate is not None or report.get("status") == "pass":
@@ -303,7 +317,11 @@ def _read_report(
     definitions = klt_envelope.envelope_measurements(tb, analysis[0], spec_rows)
     _print_rows(report, tb, definitions)
 
-    problems = klt_envelope.process_problems(request, tb, path.stem)
+    # grid_problems names any undeclared rate. There is no matching grid
+    # against which to check that request.
+    problems = []
+    if rate in grids:
+        problems = klt_envelope.process_problems(request, tb, grids[rate], path.stem, rows=rows)
     mismatch = klt_envelope.measurements_mismatch(request.get("measurements"), definitions)
     if mismatch:
         problems.append(f"{path.stem}: the saved request's measurements are not the bench's: {mismatch}")
@@ -341,13 +359,20 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
     # Read the bench's row tags and input files once across all rate slices.
     spec_rows = spec_row_tags(tb)
     includes = tb.direct_includes()
+    grids = klt_envelope.envelope_grids(tb)
     reports, problems, request_problems = [], [], []
     for path in paths:
-        rate, report, issues = _read_report(tb, path, spec_rows)
-        reports.append((rate, report))
+        rate, report, issues = _read_report(tb, path, spec_rows, grids)
+        if rate is not None or not tb.analyses_by_rate:
+            reports.append((rate, report))
         problems.extend(klt_envelope.include_problems(path.stem, report, includes))
         request_problems.extend(issues)
-    problems.extend(klt_envelope.grid_problems(reports, tb) or request_problems)
+    # A malformed sweep has no rate to grade. Report its row error once
+    # without inventing a missing slice or grading an incomplete union.
+    if len(reports) == len(paths):
+        problems.extend(klt_envelope.grid_problems(reports, tb, grids=grids) or request_problems)
+    else:
+        problems.extend(request_problems)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:
         print(f"PROBLEM: {problem}")
     if len(problems) > MAX_PRINTED_PROBLEMS:

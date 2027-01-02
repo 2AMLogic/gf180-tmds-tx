@@ -20,9 +20,9 @@ sends ``tt`` alone -- but each under its own bundle. The reader is the
 harness's ``corners.saved_request_processes``, the one ``sim/run_envelope.py
 verify`` holds a saved request to.
 
-Require aligned columns, distinct (supply, rate, duty) rows and 270 Mbps
-in the saved request. In the report, each process x temperature
-x (supply, rate, duty) point must occur exactly once and supply a finite
+Require distinct temperatures, aligned columns, distinct (supply, rate,
+duty) rows and 270 Mbps in the saved request. In the report, each process
+x temperature x (supply, rate, duty) point must occur exactly once and supply a finite
 value for every requested measurement, and for each load's ``dj_ui_*`` and
 ``grid_dj_ui_*`` whether or not the request names them: both tables are
 computed from those eight. A gap, a duplicate or an unmeasured corner is a
@@ -67,6 +67,7 @@ if str(SIM_DIR) not in sys.path:
 from harness.corners import (  # noqa: E402
     RequestCornerError,
     request_param_rows,
+    request_temperatures,
     saved_request_processes,
 )
 
@@ -170,6 +171,7 @@ def expected_points(request: dict) -> set[Point]:
     it is expected."""
     processes = saved_request_processes(request)
     corners = request["corners"]
+    temperatures = request_temperatures(corners.get("temperature_c"))
     params = corners.get("params")
     names = ("vdd_val", "rate_val", "duty_pct")
     if isinstance(params, dict) and any(params.get(name) == [] for name in names):
@@ -179,7 +181,6 @@ def expected_points(request: dict) -> set[Point]:
         if rate != RATE_MBPS:
             raise CompareError(f"request rate_val={rate!r} Mbps, expected {RATE_MBPS:g} Mbps")
 
-    temperatures = map(float, corners["temperature_c"])
     grid = itertools.product(processes, temperatures, rows)
     return {
         (process, temperature, float(supply), RATE_MBPS, float(duty))

@@ -275,10 +275,19 @@ minting a record:
   and rejects a non-null `_explicit_points`, because `klt sim` then uses
   the worker points' own `process_sections` in place of the declared grid.
   It returns the process names in request order to its two readers.
-  `klt_envelope.process_problems` counts them against the bench's corners.
-  `cml-driver-duty-eye/compare_realmux.py` expands them as sent, so a
-  nominal `tt`-only request still compares and typical sections sent as
-  `ss` exit 1 before either table (#2184).
+  `klt_envelope.process_problems` checks each saved request against the
+  same grid as its report (#2224). Every process, temperature and aligned
+  parameter row must occur once. Rows include any extra sweeps such as
+  duty cycle. Column names identify the values in each row, so reordering
+  columns or complete rows preserves the grid. For a per-rate bench,
+  `verify` selects the rate from the checked rows before comparing them
+  with that slice.
+
+  Both `verify` and `cml-driver-duty-eye/compare_realmux.py` use
+  `corners.request_temperatures` to reject invalid or repeated temperatures
+  before expanding a grid. The comparator expands the requested subset,
+  so a nominal `tt`-only request still compares and typical sections sent
+  as `ss` exit 1 before either table (#2184).
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off
