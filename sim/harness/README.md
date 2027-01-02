@@ -742,6 +742,21 @@ the shortest pulse, as `sim/serializer-output-phase/diagnose.py` does, but as
 ordinary `measure` expressions. `harness/crossings.py` documents the block
 and every name it expands to.
 
+The count `xn_X` covers the whole window, but the shortest pulse `xmin_X`
+uses only the first `slots` crossings. In issue #2085, cutting the search
+from 26 slots to 2 left the hand-written maxima at 26. The bench passed
+with a reported shortest pulse of 2.958 UI when the shortest pulse in
+the window was 0.959 UI.
+
+Set `"check_slots": true` to keep the limit in sync with the search depth.
+The loader adds `xn_X: {"max": <slots>}` for each signal in order, ahead
+of the manifest's other checks. An entry for the same `xn_X` keeps its
+other limits and description. For example, `sim/final-mux-stdcell` sets
+`"min": 13` on its same-edge negative control. The loader rejects an
+explicit `max` on any derived check, even `null`. The option defaults to
+`false`, so `sim/final-mux-stdcell-skew` can report counts without grading
+them.
+
 ### Complementary inputs: the `input_pairs` block
 
 The skew of a complementary pair is one formula over both legs, and written
