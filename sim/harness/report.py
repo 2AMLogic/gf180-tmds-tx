@@ -602,7 +602,6 @@ def build_record(
             "points": len(points),
             "points_ok": verdict["n_ok"],
         },
-        "measure": dict(tb.measure),
         "checks": {
             "spec": tb.checks,
             "passed": not verdict["failures"],
@@ -979,7 +978,12 @@ def _operating_point_lines(record: dict) -> list[str]:
 
 
 def _result_lines(record: dict) -> list[str]:
-    measure_names = list(record["measure"])
+    def row(corner: str, cells: Iterable[str], verdict: str) -> str:
+        # The comparison reader splits rows on line breaks and cells on pipes.
+        verdict = " ".join(verdict.splitlines()).replace("|", "&#124;")
+        return f"  | {corner} | {' | '.join(cells)} | {verdict} |"
+
+    measure_names = record["summary"].keys()
     failures_at: dict[str, list[str]] = {}
     for failure in record["checks"]["failures"]:
         failures_at.setdefault(failure["at"], []).append(
@@ -988,7 +992,7 @@ def _result_lines(record: dict) -> list[str]:
         )
 
     lines = ["- **Result**:", ""]
-    lines.append("  | corner-id | " + " | ".join(measure_names) + " | pass/fail |")
+    lines.append(row("corner-id", measure_names, "pass/fail"))
     lines.append("  |---|" + "---|" * (len(measure_names) + 1))
     for point in record["points"]:
         cells = [_fmt(point["measurements"].get(name)) for name in measure_names]
@@ -999,7 +1003,7 @@ def _result_lines(record: dict) -> list[str]:
             verdict = "FAIL — " + "; ".join(problems)
         else:
             verdict = "PASS"
-        lines.append(f"  | `{point['corner_id']}` | " + " | ".join(cells) + f" | {verdict} |")
+        lines.append(row(f"`{point['corner_id']}`", cells, verdict))
 
     grid_failures = failures_at.get("grid", [])
     if grid_failures:
