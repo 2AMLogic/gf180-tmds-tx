@@ -735,7 +735,8 @@ class SavedRequestProcessTests(unittest.TestCase):
     def request(names, **keys) -> dict:
         """A saved request sending ``names``' bundles, with ``keys`` beside
         its ``corners``."""
-        return {"corners": {"process": RequestCornerTests.entries(names)}, **keys}
+        corners = {"process": RequestCornerTests.entries(names), "temperature_param": "temp_c"}
+        return {"corners": corners, **keys}
 
     def refusal(self, request) -> corners_mod.RequestCornerError:
         with self.assertRaises(corners_mod.RequestCornerError) as refused:
@@ -752,7 +753,9 @@ class SavedRequestProcessTests(unittest.TestCase):
                 self.assertEqual(corners_mod.saved_request_processes(request), expected)
                 request["corners"]["process"].reverse()
                 self.assertEqual(corners_mod.saved_request_processes(request), expected[::-1])
-        self.assertEqual(corners_mod.saved_request_processes({"corners": {"process": []}}), [])
+        request = self.request(["tt"])
+        request["corners"]["process"] = []
+        self.assertEqual(corners_mod.saved_request_processes(request), [])
 
     def test_a_name_sent_twice_is_returned_twice(self):
         request = self.request(["ss", "tt"])
@@ -763,6 +766,41 @@ class SavedRequestProcessTests(unittest.TestCase):
         request = self.request(["tt", "ss"], netlist="body.spice", backend="batch")
         request["corners"].update(temperature_c=[27.0], params={"vdd_val": [3.3]})
         self.assertEqual(corners_mod.saved_request_processes(request), ["tt", "ss"])
+
+    def test_empty_exclusions_and_top_level_options_leave_the_grid_intact(self):
+        for exclude in ([], None):
+            with self.subTest(exclude=exclude):
+                request = self.request(["tt"], exclude=exclude, options={"timeout_s": 60})
+                self.assertEqual(corners_mod.saved_request_processes(request), ["tt"])
+
+    def test_temperature_binding_must_match_the_writer(self):
+        request = self.request(["tt"])
+        del request["corners"]["temperature_param"]
+        self.assertIn("corners.temperature_param", str(self.refusal(request)))
+        for binding in (None, "", "rterm", "rate_val", ["temp_c"]):
+            with self.subTest(binding=binding):
+                request["corners"]["temperature_param"] = binding
+                error = str(self.refusal(request))
+                self.assertIn("corners.temperature_param", error)
+                self.assertIn(repr(binding), error)
+                self.assertIn(runner_mod.TEMP_PARAM, error)
+
+    def test_other_ways_to_select_or_expand_points_are_refused(self):
+        for field, value in (
+            ("_regrade", {"select_corner_ids": ["tt/novdd/27C"]}),
+            ("monte_carlo", {"n": 2, "seed": 1, "vary": "process"}),
+        ):
+            with self.subTest(field=field):
+                self.assertIn(field, str(self.refusal(self.request(["tt"], **{field: value}))))
+        for key, value in (
+            ("units", [{"process": "tt"}]),
+            ("supply_v", {"vavcc": [3.0, 3.3]}),
+            ("variants", [{"name": "low", "sources": {"vavcc": 3.0}}]),
+        ):
+            with self.subTest(key=key):
+                request = self.request(["tt"])
+                request["corners"][key] = value
+                self.assertIn(f"corners.{key}", str(self.refusal(request)))
 
     def test_only_null_explicit_points_leave_the_declared_axis_in_effect(self):
         """``klt sim`` runs the worker points whenever the field is non-null,

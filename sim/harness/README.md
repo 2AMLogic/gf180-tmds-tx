@@ -284,11 +284,33 @@ minting a record:
   `corners.saved_request_processes` applies that check to a saved request
   and rejects a non-null `_explicit_points`, because `klt sim` then uses
   the worker points' own `process_sections` in place of the declared grid.
-  It returns the process names in request order to its two readers.
-  `klt_envelope.process_problems` counts them against the bench's corners.
-  `cml-driver-duty-eye/compare_realmux.py` expands them as sent, so a
-  nominal `tt`-only request still compares and typical sections sent as
-  `ss` exit 1 before either table (#2184).
+  Both readers expect the product of process, temperature and aligned
+  parameter rows. The shared reader rejects nonempty `exclude` rules,
+  `_regrade` selections, Monte Carlo sampling and extra axes such as
+  `corners.options`. The writer's top-level `options` are allowed.
+  `corners.temperature_param` must bind the temperature to `temp_c`.
+  The simulator adds this binding to every row, so redirecting it to
+  `rterm` would sweep the termination resistance with temperature.
+
+  `klt_envelope.process_problems` checks each saved request against the
+  same grid as its report (#2224). Every process, temperature and aligned
+  parameter row must occur once. Rows include any extra sweeps such as
+  duty cycle. Column names identify the values in each row, so reordering
+  columns or complete rows preserves the grid. For a per-rate bench,
+  `verify` selects the rate from the checked rows before comparing them
+  with that slice.
+
+  Both `verify` and `cml-driver-duty-eye/compare_realmux.py` use
+  `corners.request_temperatures` to reject invalid or repeated temperatures
+  before expanding a grid. A temperature string must be a single ASCII
+  decimal such as `"-12.5"`. Pinned `klt` writes the original string into
+  the ngspice deck, where whitespace and digit separators can break the
+  run. For an integral temperature, use a JSON number such as `27.0` or
+  an integer string such as `"27"`. `klt` calls `int()` on that value when
+  forming the corner ID, so `"27.0"` fails.
+  The comparator expands the requested subset,
+  so a nominal `tt`-only request still compares and typical sections sent
+  as `ss` exit 1 before either table (#2184).
 - `python3 sim/cml-driver-mismatch/run_yield.py write` writes the mismatch
   deck as a sized Monte Carlo campaign (a nominal and a
   negative-control request per process corner, plus the mismatch-off

@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -203,44 +204,86 @@ def request_corners(processes: object) -> list[Corner]:
 
 
 def saved_request_processes(request: object) -> list[str]:
-    """The process name of each corner a saved ``klt sim`` request runs, in
-    request order, once the request is shown to send that corner's models.
+    """Read process names in order after checking the saved envelope grid.
 
-    A report carries a process name per corner and none of the sections, so
-    whoever maps a report onto its saved request -- ``sim/run_envelope.py
-    verify`` (``klt_envelope.process_problems``, issue #2107) and the duty
-    bench's ``compare_realmux.py`` (issue #2184) -- reads the names here and
-    not from the entries' ``name`` keys. Two things can put other models
-    behind a name, and each is refused as :class:`RequestCornerError`:
+    Both ``verify`` and the duty comparator cross process, temperature and
+    aligned parameter rows. Refuse fields that let ``klt sim`` replace,
+    filter or expand that product. Each row must also bind the current
+    temperature to the same deck parameter as the writer.
 
-    - a non-null ``_explicit_points``. ``klt sim`` then runs those worker
-      points, each with its own ``process_sections``, in place of the grid
-      ``corners`` declares, so nothing read from ``corners.process`` says
-      which models ran. Only ``None`` (or no key) leaves the declared axis
-      in effect: an empty list is an override too.
-    - a ``corners.process`` that :func:`request_corners` refuses. A request
-      with no ``corners`` object, or none with a ``process`` list, is read
-      as ``corners.process`` being ``None``.
-
-    The message says what "the saved request" does and not which one, so a
-    caller reading several prefixes the record it read.
-
-    A name sent twice is returned twice and one never sent is absent. Which
-    corners a request owes stays with its caller: the verifier counts them
-    against the bench's whole process axis, while a comparison over a
-    nominal run's single corner takes the subset as sent.
+    A report gives only the process names. Check their model sections here
+    and leave the counts to the caller, since a nominal duty run can send
+    just one corner. The verifier prefixes errors with the record ID.
     """
-    if isinstance(request, dict) and request.get("_explicit_points") is not None:
+    # The deck emitter imports Corner and PvtPoint from this module.
+    from .runner import TEMP_PARAM
+
+    if not isinstance(request, dict):
+        request = {}
+    if request.get("_explicit_points") is not None:
         raise RequestCornerError(
             "the saved request overrides corners.process with _explicit_points"
         )
-    block = request.get("corners") if isinstance(request, dict) else None
-    processes = block.get("process") if isinstance(block, dict) else None
+    if request.get("exclude") not in (None, []):
+        raise RequestCornerError("the saved request's exclude list must be empty")
+    for field in ("_regrade", "monte_carlo"):
+        if request.get(field) is not None:
+            raise RequestCornerError(f"the saved request changes the grid with {field}")
+
+    block = request.get("corners")
+    if not isinstance(block, dict):
+        block = {}
+    for field in block:
+        if field not in ("process", "temperature_c", "params", "temperature_param"):
+            raise RequestCornerError(f"the saved request has unsupported grid field corners.{field}")
     try:
-        sent = request_corners(processes)
+        sent = request_corners(block.get("process"))
     except RequestCornerError as exc:
         raise RequestCornerError(f"the saved request's {exc}") from exc
+    binding = block.get("temperature_param")
+    if binding != TEMP_PARAM:
+        raise RequestCornerError(
+            f"the saved request's corners.temperature_param is {binding!r}, expected {TEMP_PARAM!r}"
+        )
     return [corner.name for corner in sent]
+
+
+_TEMPERATURE_TOKEN = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+
+
+def request_temperatures(values: object) -> tuple[float, ...]:
+    """Read the temperatures before a set of points can hide a repeat.
+
+    klt writes the original string into the ngspice deck. Check the whole
+    token before float() can accept whitespace, underscores or non-ASCII digits.
+    Compare numeric values so that 27 and "27" describe one coordinate.
+    For integral temperatures, klt 0.10.0 builds the corner ID by calling
+    int() on the original value, which accepts "27" but fails on "27.0".
+    """
+    from .testbench import finite_float
+
+    field = "the saved request's corners.temperature_c"
+    if not isinstance(values, list) or not values:
+        raise RequestCornerError(f"{field} must be a nonempty list")
+    temperatures = []
+    for value in values:
+        if isinstance(value, str) and not _TEMPERATURE_TOKEN.fullmatch(value):
+            raise RequestCornerError(f"{field} contains {value!r}, expected a single ASCII decimal")
+        try:
+            temperature = finite_float(value, field=field)
+        except ValueError as exc:
+            raise RequestCornerError(str(exc)) from exc
+        if isinstance(value, str) and temperature.is_integer():
+            try:
+                int(value)
+            except ValueError as exc:
+                raise RequestCornerError(
+                    f"{field} contains an invalid integer string {value!r} (use {int(temperature)})"
+                ) from exc
+        temperatures.append(temperature)
+    if len(set(temperatures)) != len(temperatures):
+        raise RequestCornerError(f"{field} contains repeated temperatures: {values!r}")
+    return tuple(temperatures)
 
 
 def request_param_rows(params: object, *names: str) -> list[tuple[float, ...]]:

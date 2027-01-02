@@ -61,7 +61,7 @@ import itertools
 import math
 import os
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from .batch import (
@@ -79,7 +79,7 @@ from .corners import (
     RequestCornerError,
     ResolvedGrid,
     request_param_rows,
-    resolve_corners,
+    request_temperatures,
     resolve_grid,
     saved_request_processes,
 )
@@ -580,9 +580,32 @@ def _parameter_slices(corners: list[dict], tb: Testbench):
         yield (f"{label}: " if label else ""), entries
 
 
-def process_problems(request: object, tb: Testbench, record_id: str) -> list[str]:
-    """Check saved process corners and the aligned parameter rows crossed
-    with them. Each distinct row must appear only once in the request.
+def _coordinate_differences(expected: Iterable, saved: Iterable):
+    """Compare coordinates after the request readers have ruled out repeats."""
+    wanted, found = set(expected), set(saved)
+    for value in sorted(wanted - found):
+        yield "missing", value
+    for value in sorted(found - wanted):
+        yield "unexpected", value
+
+
+def process_count_problems(processes: list[str], required: Iterable[str] | None = None) -> list[str]:
+    """Require each declared process once, or each selected name once for a subset."""
+    sent = Counter(processes)
+    expected = dict.fromkeys(sent if required is None else required, 1)
+    for name in sent:
+        expected.setdefault(name, 0)
+    return [
+        f"process corner {name!r}: {sent[name]} entries in the saved request, expected exactly {count}"
+        for name, count in expected.items() if sent[name] != count
+    ]
+
+
+def process_problems(
+    request: object, tb: Testbench, grid: ResolvedGrid, record_id: str,
+    *, rows: list[tuple[float, ...]] | None = None,
+) -> list[str]:
+    """Hold the saved request to the same grid as its report.
 
     A report names the process of each corner and none of the model sections
     that ran, and :func:`grid_problems` maps that name back onto the harness
@@ -597,53 +620,75 @@ def process_problems(request: object, tb: Testbench, record_id: str) -> list[str
     writers never use it. The duty bench's ``compare_realmux.py`` reads its
     request through the same function (issue #2184).
 
-    What stays here is the count. The corners sent are held against
-    ``resolve_corners(tb.corners)`` -- every request of a bench, a rate
-    slice included, sweeps the whole process axis -- so one the request
-    repeats, omits or adds is named too. Order is not compared: the grid
-    check places each point by its own coordinates.
+    Processes, temperatures and complete parameter rows may run in any
+    order. The latter two readers reject repeats before set comparison.
+    For a sliced bench, reuse the rows already checked to select the rate.
     """
     try:
-        sent = Counter(saved_request_processes(request))
+        processes = saved_request_processes(request)
+        assert isinstance(request, dict)
+        corners = request["corners"]
+        temperatures = request_temperatures(corners.get("temperature_c"))
     except RequestCornerError as exc:
         return [f"{record_id}: {exc}"]
-    # Reading the process axis established that the corners object exists.
-    assert isinstance(request, dict)
-    try:
-        request_param_rows(request["corners"].get("params"))
-    except RequestCornerError as exc:
-        return [f"{record_id}: the saved request's {exc}"]
-    expected = Counter(corner.name for corner in resolve_corners(tb.corners))
-    return [
-        f"{record_id}: process corner {name!r}: {sent[name]} entries in the saved"
-        f" request, expected exactly {expected[name]}"
-        for name in dict.fromkeys((*expected, *sent))
-        if sent[name] != expected[name]
-    ]
+    prefix = f"{record_id}: the saved request's"
+    params = corners.get("params")
+    if rows is None:
+        try:
+            rows = request_param_rows(params)
+        except RequestCornerError as exc:
+            return [f"{prefix} {exc}"]
+    required = (corner.name for corner in grid.corners)
+    problems = [f"{record_id}: {problem}" for problem in process_count_problems(processes, required)]
+    for kind, temperature in _coordinate_differences(grid.temperatures_c, temperatures):
+        problems.append(f"{prefix} corners.temperature_c: {kind} {temperature}")
+
+    columns = swept_params(grid, tb.envelope_sweeps)
+    if params.keys() != columns.keys():
+        return problems + [
+            f"{prefix} corners.params: {kind} column {name!r}"
+            for kind, name in _coordinate_differences(columns, params)
+        ]
+    # request_param_rows returns tuples in the saved key order. Zip the
+    # writer's columns in that order too, keeping each supply/rate pair intact.
+    expected_rows = zip(*(columns[name] for name in params))
+    for kind, row in _coordinate_differences(expected_rows, rows):
+        values = ", ".join(f"{name}={value}" for name, value in zip(params, row))
+        problems.append(f"{prefix} corners.params: {kind} row ({values})")
+    return problems
 
 
-def grid_problems(reports: list[tuple[float | None, dict]], tb: Testbench) -> list[str]:
+def envelope_grids(tb: Testbench) -> dict[float | None, ResolvedGrid]:
+    """One grid for each declared rate slice, or one whole grid keyed by None."""
+    return {rate: resolve_envelope_grid(tb, rate) for rate in request_rates(tb)}
+
+
+def grid_problems(
+    reports: list[tuple[float | None, dict]], tb: Testbench,
+    *, grids: dict[float | None, ResolvedGrid] | None = None,
+) -> list[str]:
     """Verify the complete bench, including checks that span rate slices.
 
     Each pair names the request's rate (None for an unsliced request) and
     its collected report. Check each report against its own grid before
     applying the bench checks to the union of the measured points.
     """
-    expected = request_rates(tb)
+    if grids is None:
+        grids = envelope_grids(tb)
     counts = Counter(rate for rate, _ in reports)
     problems = [
         f"rate {rate}: {counts[rate]} reports, expected exactly 1"
-        for rate in expected if counts[rate] != 1
+        for rate in grids if counts[rate] != 1
     ]
     points = []
     for rate, report in reports:
-        if rate not in expected:
+        if rate not in grids:
             problems.append(f"unexpected report rate {rate!r}")
             continue
         try:
             # Coverage matches by id within each parameter slice. The same
             # ids can recur across slices, but must be unique in the grid.
-            expected_points = resolve_envelope_grid(tb, rate).points_with_distinct_logs()
+            expected_points = grids[rate].points_with_distinct_logs()
             status = report.get("status")
             for label, rows in _parameter_slices(report.get("corners") or [], tb):
                 errors, ordered = _report_grid(status, rows, tb, expected_points)

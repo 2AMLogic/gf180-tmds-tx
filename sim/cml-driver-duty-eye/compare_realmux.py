@@ -20,10 +20,11 @@ sends ``tt`` alone -- but each under its own bundle. The reader is the
 harness's ``corners.saved_request_processes``, the one ``sim/run_envelope.py
 verify`` holds a saved request to.
 
-Require aligned columns, distinct (supply, rate, duty) rows and 270 Mbps
-in the saved request. In the report, each process x temperature
-x (supply, rate, duty) point must occur exactly once and supply a finite
-value for every requested measurement, and for each load's ``dj_ui_*`` and
+Require distinct processes and temperatures in the saved request. The
+three sweep columns must form distinct (supply, rate, duty) rows, all
+at 270 Mbps. In the report, each process x temperature x (supply, rate,
+duty) point must occur exactly once and supply a finite value for every
+requested measurement, and for each load's ``dj_ui_*`` and
 ``grid_dj_ui_*`` whether or not the request names them: both tables are
 computed from those eight. A gap, a duplicate or an unmeasured corner is a
 PROBLEM and invalidates the comparison.
@@ -66,6 +67,7 @@ from harness import klt_envelope  # noqa: E402
 from harness.corners import (  # noqa: E402
     RequestCornerError,
     request_param_rows,
+    request_temperatures,
     saved_request_processes,
 )
 
@@ -154,17 +156,22 @@ def expected_points(request: dict) -> set[Point]:
     ``RequestCornerError`` here, whatever else it declares, and no point of
     it is expected."""
     processes = saved_request_processes(request)
+    if problems := klt_envelope.process_count_problems(processes):
+        raise CompareError(problems[0])
     corners = request["corners"]
+    temperatures = request_temperatures(corners.get("temperature_c"))
     params = corners.get("params")
     names = ("vdd_val", "rate_val", "duty_pct")
     if isinstance(params, dict) and any(params.get(name) == [] for name in names):
         return set()
     rows = request_param_rows(params, *names)
+    for name in params:
+        if name not in names:
+            raise CompareError(f"the saved request's corners.params: unexpected column {name!r}")
     for _, rate, _ in rows:
         if rate != RATE_MBPS:
             raise CompareError(f"request rate_val={rate!r} Mbps, expected {RATE_MBPS:g} Mbps")
 
-    temperatures = map(float, corners["temperature_c"])
     grid = itertools.product(processes, temperatures, rows)
     return {
         (process, temperature, float(supply), RATE_MBPS, float(duty))

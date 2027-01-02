@@ -108,6 +108,7 @@ def _grid(
                 {"name": name, "sections": list(CORNERS[name].sections)} for name in processes
             ],
             "temperature_c": list(temperatures),
+            "temperature_param": "temp_c",
             "params": {
                 "vdd_val": [c[0] for c in combinations],
                 "rate_val": [c[1] for c in combinations],
@@ -260,6 +261,11 @@ class ExpectedPointsTests(unittest.TestCase):
             with self.subTest(processes=processes):
                 request, points = _grid(processes=processes)
                 self.assertEqual(cmp_mod.expected_points(request), set(points))
+
+    def test_supported_temperature_strings_preserve_a_subset(self):
+        request, points = _grid(processes=("tt",), temperatures=(27.0, -12.5, 0.5, 0.125))
+        request["corners"]["temperature_c"] = ["27", "-12.5", "+.5", "1.25e-1"]
+        self.assertEqual(cmp_mod.expected_points(request), set(points))
 
     def test_a_name_is_a_process_only_with_its_own_sections(self):
         """Issue #2184: with the typical bundle sent as ``ss`` this returned
@@ -752,6 +758,21 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"PROBLEM: missing point {cmp_mod.point_of(dropped)}", out)
         self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
 
+    def test_repeated_process_cannot_collapse_into_a_nominal_subset(self):
+        processes = self.request["corners"]["process"]
+        processes.append(processes[0])
+        self._collect(_report(_grid_corners(self.points)))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("process corner 'tt': 2 entries in the saved request, expected exactly 1", err)
+
+    def test_aligned_extra_sweep_cannot_disappear_from_the_comparison(self):
+        self.request["corners"]["params"]["rterm"] = [50, 27]
+        self._collect(_report(_grid_corners(self.points)))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("corners.params: unexpected column 'rterm'", err)
+
     def test_repeated_request_row_exits_one_before_either_table(self):
         # The report covers both distinct rows. A set would hide the third.
         for column in self.request["corners"]["params"].values():
@@ -1145,6 +1166,45 @@ class CommittedEnvelopeTests(unittest.TestCase):
                 self.assertIn(f"request declares {points} points", out)
                 self.assertNotIn("PROBLEM", out)
 
+    def test_grid_modifiers_stop_the_comparison_before_either_table(self):
+        # The unchanged report covers 180 points. Excluding 125 C leaves
+        # 120, and sweeping two solver tolerances would require 360.
+        corners = self.request["corners"]
+        swept = {**corners, "options": {"reltol": [1e-6, 1e-5]}}
+        redirected = {**corners, "temperature_param": "rterm"}
+        for field, saved in (
+            ("exclude", {**self.request, "exclude": [{"temperature_c": 125}]}),
+            ("corners.options", {**self.request, "corners": swept}),
+            ("corners.temperature_param", {**self.request, "corners": redirected}),
+        ):
+            with self.subTest(field=field), mock.patch.object(
+                klt, "read_saved_pair", return_value=(self.report, saved)
+            ):
+                code, out, err = _run(FULL_GRID_ID)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(field, err)
+
+    def test_both_readers_reject_repeated_or_invalid_temperatures_before_expansion(self):
+        tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        grid = klt.resolve_envelope_grid(tb)
+        request = copy.deepcopy(self.request)
+        for temperatures in (
+            [-40, 27, 125, 125], [-40, 27, 125, "27"], [False], [None], ["nan"],
+            [-40, "27.0", 125], [-40, 27, "125e0"], [float("inf")], [10**400], [], "125", None,
+            [-40, 27, "125\n"], [-40, 27, "125\t"], [-40, 27, "1_25"], [-40, 27, "１２５"],
+            [" -12.5"], ["-12.5\n"], ["-1_2.5"],
+        ):
+            with self.subTest(temperatures=temperatures):
+                request["corners"]["temperature_c"] = temperatures
+                with mock.patch.object(klt, "read_saved_pair", return_value=(self.report, request)):
+                    code, out, err = _run(FULL_GRID_ID)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("corners.temperature_c", err)
+                self.assertEqual(
+                    klt.process_problems(request, tb, grid, FULL_GRID_ID),
+                    [f"{FULL_GRID_ID}: {err.removeprefix('error: ').strip()}"],
+                )
+
     def test_doctored_archived_request_is_refused_in_the_verifiers_words(self):
         """Issue #2184 on the cited record: with typical sections saved as
         ``ss`` and the report untouched, the comparison still declared 180
@@ -1153,10 +1213,11 @@ class CommittedEnvelopeTests(unittest.TestCase):
         through one function, so they refuse it in the same words. Doctored
         in memory: the archive is append-only evidence."""
         tb = load_tb(SIM_DIR / "cml-driver-duty-eye")
+        grid = klt.resolve_envelope_grid(tb)
         request = self.request
         path = cmp_mod.DUTY_ENVELOPES / f"{FULL_GRID_ID}.request.json"
         archived = path.read_bytes()
-        self.assertEqual(klt.process_problems(request, tb, FULL_GRID_ID), [])
+        self.assertEqual(klt.process_problems(request, tb, grid, FULL_GRID_ID), [])
         worker = {
             "process": "ss",
             "temperature_c": 125,
@@ -1183,7 +1244,7 @@ class CommittedEnvelopeTests(unittest.TestCase):
             with self.subTest(case=label):
                 refusal = error.removeprefix("error: ").rstrip("\n")
                 self.assertEqual(
-                    klt.process_problems(saved, tb, FULL_GRID_ID), [f"{FULL_GRID_ID}: {refusal}"]
+                    klt.process_problems(saved, tb, grid, FULL_GRID_ID), [f"{FULL_GRID_ID}: {refusal}"]
                 )
                 with mock.patch.object(klt, "read_saved_pair", return_value=(self.report, saved)):
                     self.assertEqual(_run(FULL_GRID_ID), (1, "", error))
