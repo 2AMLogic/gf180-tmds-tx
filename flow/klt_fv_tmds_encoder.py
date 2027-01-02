@@ -76,11 +76,17 @@ def sdf_request() -> dict:
 
 
 def run(klt: str, name: str, request: dict, env: dict) -> int:
-    BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    request_path = BUILD_DIR / f"fv_{name}.request.json"
-    request_path.write_text(json.dumps(request, indent=2) + "\n")
+    # Keep the XML and logs each envelope cites by hash in separate directories.
+    outdir = BUILD_DIR / f"fv_{name}"
+    # With stdin, klt otherwise derives the report paths from the caller's cwd.
     proc = subprocess.run(
-        [klt, "functional-verification", str(request_path), "--format", "json"],
+        [
+            klt, "functional-verification", "-",
+            "--base-dir", str(REPO_ROOT),
+            "--outdir", str(outdir),
+            "--format", "json",
+        ],
+        input=json.dumps(request),
         capture_output=True,
         text=True,
         env=env,
