@@ -77,6 +77,7 @@ from .corners import (
     RequestCornerError,
     ResolvedGrid,
     request_corners,
+    request_param_rows,
     resolve_corners,
     resolve_grid,
 )
@@ -599,9 +600,8 @@ def _parameter_slices(corners: list[dict], tb: Testbench):
 
 
 def process_problems(request: object, tb: Testbench, record_id: str) -> list[str]:
-    """Where the saved request of ``record_id`` does not send ``tb``'s
-    process corners: one line per defect, none for a request that sends each
-    of them once with its own model sections.
+    """Check saved process corners and the aligned parameter rows crossed
+    with them. Each distinct row must appear only once in the request.
 
     A report names the process of each corner and none of the model sections
     that ran, and :func:`grid_problems` maps that name back onto the harness
@@ -622,9 +622,11 @@ def process_problems(request: object, tb: Testbench, record_id: str) -> list[str
     if isinstance(request, dict) and request.get("_explicit_points") is not None:
         return [f"{record_id}: the saved request overrides corners.process with _explicit_points"]
     block = request.get("corners") if isinstance(request, dict) else None
-    processes = block.get("process") if isinstance(block, dict) else None
+    if not isinstance(block, dict):
+        block = {}
     try:
-        sent = Counter(corner.name for corner in request_corners(processes))
+        sent = Counter(corner.name for corner in request_corners(block.get("process")))
+        request_param_rows(block.get("params"))
     except RequestCornerError as exc:
         return [f"{record_id}: the saved request's {exc}"]
     expected = Counter(corner.name for corner in resolve_corners(tb.corners))

@@ -48,6 +48,10 @@ from collections.abc import Iterable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "sim"))
+
+from harness.corners import RequestCornerError, request_param_rows  # noqa: E402
+
 DUTY_ENVELOPES = Path(__file__).resolve().parent / "envelopes"
 REALMUX_ENVELOPES = REPO_ROOT / "sim" / "cml-driver-eye-realmux" / "envelopes"
 
@@ -142,28 +146,24 @@ def expected_points(request: dict) -> set[Point]:
     """Expand the aligned (supply, duty) pairs at the bench's fixed rate
     over all requested processes and temperatures."""
     corners = request["corners"]
-    params = corners["params"]
-    supplies = params["vdd_val"]
-    rates = params["rate_val"]
-    duties = params["duty_pct"]
-    if not supplies or not rates or not duties:
+    params = corners.get("params")
+    names = ("vdd_val", "rate_val", "duty_pct")
+    if isinstance(params, dict) and any(params.get(name) == [] for name in names):
         return set()
-    if not (len(supplies) == len(rates) == len(duties)):
-        raise CompareError(
-            "request columns have different lengths: "
-            f"vdd_val={len(supplies)}, rate_val={len(rates)}, duty_pct={len(duties)}"
-        )
-    for rate in rates:
+    try:
+        rows = request_param_rows(params, *names)
+    except RequestCornerError as exc:
+        raise CompareError(str(exc)) from exc
+    for _, rate, _ in rows:
         if rate != RATE_MBPS:
             raise CompareError(f"request rate_val={rate!r} Mbps, expected {RATE_MBPS:g} Mbps")
 
     processes = (process["name"] for process in corners["process"])
     temperatures = map(float, corners["temperature_c"])
-    combinations = zip(map(float, supplies), map(float, duties))
-    grid = itertools.product(processes, temperatures, combinations)
+    grid = itertools.product(processes, temperatures, rows)
     return {
-        (process, temperature, supply, RATE_MBPS, duty)
-        for process, temperature, (supply, duty) in grid
+        (process, temperature, float(supply), RATE_MBPS, float(duty))
+        for process, temperature, (supply, _, duty) in grid
     }
 
 

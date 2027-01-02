@@ -181,6 +181,12 @@ class ExpectedPointsTests(unittest.TestCase):
         self.assertEqual(len(expected), 18)
         self.assertEqual(expected, set(points))
 
+    def test_reordered_columns_and_one_rate_and_duty_across_supplies(self):
+        request, points = _grid(combinations=((2.97, 270.0, 50.0), (3.3, 270.0, 50.0)))
+        corners = request["corners"]
+        corners["params"] = dict(reversed(corners["params"].items()))
+        self.assertEqual(cmp_mod.expected_points(request), set(points))
+
 
 class ValuesOfTests(unittest.TestCase):
     def test_measured_corner_yields_every_reading_and_no_problem(self):
@@ -606,6 +612,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"PROBLEM: missing point {cmp_mod.point_of(dropped)}", out)
         self.assertIn("FAIL: 1 problem(s); the comparison is not valid", out)
+
+    def test_repeated_request_row_exits_one_before_either_table(self):
+        # The report covers both distinct rows. A set would hide the third.
+        for column in self.request["corners"]["params"].values():
+            column.append(column[0])
+        self._collect(_report(_grid_corners(self.points)))
+        code, out, err = self._main(self.RECORD_ID)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("corners.params row 3 repeats row 1", err)
 
     def test_uneven_request_columns_exit_one_without_a_table(self):
         # Supply exactly the observations a truncating zip would accept.

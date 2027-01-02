@@ -2999,6 +2999,7 @@ class SavedAnalysisTests(unittest.TestCase):
             # A whole-grid bench has no slice, whatever its request sweeps.
             whole_grid = _TB_BY_NAME["cml-driver-eye"]
             self.assertIsNone(slice_of(whole_grid, [270.0, 742.5]))
+            self.assertIsNone(slice_of(whole_grid, [[]]))
             self.assertIsNone(run_envelope._slice_of(whole_grid, {}, "no-such-record"))
 
     def test_the_cited_slices_ran_the_analysis_their_bench_resolves(self):
@@ -3410,6 +3411,51 @@ class VerifySavedProcessTests(unittest.TestCase):
         self.assertGreaterEqual(cited, 2 * 3)
         self.assertEqual(cited, 2 * sum(len(paths) for paths in self.requests.values()))
 
+    def test_repeated_sweep_row_fails_by_record_in_both_modes(self):
+        for slug in ("cml-driver-eye", self.MASK):
+            path = self.requests[slug][-1]
+            request = json.loads(path.read_text())
+            params = request["corners"]["params"]
+            for column in params.values():
+                column.append(column[0])
+            repeated = len(params["vdd_val"])
+            for mode, ids in self.modes(slug):
+                with self.subTest(bench=slug, mode=mode):
+                    code, out, err = self.verify(slug, ids, {path: request})
+                    self.assertEqual((code, err), (1, ""))
+                    self.assertIn(
+                        f"PROBLEM: {self.record_id(path)}: the saved request's"
+                        f" corners.params row {repeated} repeats row 1",
+                        out,
+                    )
+                    self.assertTrue(out.endswith(self.FAIL.format(1)), out)
+
+    def test_uneven_sweep_columns_fail_in_both_modes(self):
+        (path,) = self.requests[self.REALMUX]
+        request = json.loads(path.read_text())
+        params = request["corners"]["params"]
+        params["vdd_val"].pop()
+        for mode, ids in self.modes(self.REALMUX):
+            with self.subTest(mode=mode):
+                code, out, err = self.verify(self.REALMUX, ids, {path: request})
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn(
+                    f"PROBLEM: {self.record_id(path)}: the saved request's corners.params", out
+                )
+                for name, column in params.items():
+                    self.assertIn(f"{name}={len(column)}", out)
+
+    def test_reordered_columns_with_one_rate_across_supplies_still_pass(self):
+        path = self.requests[self.MASK][-1]
+        request = json.loads(path.read_text())
+        corners = request["corners"]
+        corners["params"] = dict(reversed(corners["params"].items()))
+        for mode, ids in self.modes(self.MASK):
+            with self.subTest(mode=mode):
+                clean = self.verify(self.MASK, ids)
+                self.assertEqual(clean[0], 0)
+                self.assertEqual(self.verify(self.MASK, ids, {path: request}), clean)
+
     def test_explicit_points_override_a_valid_process_axis_in_both_modes(self):
         """Keep the declared ss sections intact. Only the worker point
         selects typical sections, in a whole grid or one of two slices."""
@@ -3579,6 +3625,15 @@ class VerifySavedProcessTests(unittest.TestCase):
                     ],
                 )
 
+    def test_invalid_whole_grid_columns_are_reported_by_id(self):
+        request = _verification_request(_TB_BY_NAME["cml-driver-eye"])
+        for params in (None, {}, {"rate_val": []}, {"rate_val": 270}, {"rate_val": [[]]}):
+            with self.subTest(params=params):
+                request["corners"]["params"] = params
+                code, out = self.synthetic(request)
+                self.assertEqual(code, 1)
+                self.assertIn("PROBLEM: r: the saved request's corners.params", out)
+
     def test_a_failing_grid_keeps_its_own_diagnostics(self):
         """The request is consulted for a grid that would otherwise pass: a
         report ``klt sim`` failed lists what it listed before, whatever its
@@ -3591,8 +3646,11 @@ class VerifySavedProcessTests(unittest.TestCase):
             ["PROBLEM: klt sim status 'fail', not 'pass'", self.FAIL.format(1).rstrip("\n")],
         )
         typical = _resent(request, "ss", {"sections": list(CORNERS["tt"].sections)})
+        uneven = copy.deepcopy(request)
+        uneven["corners"]["params"]["rate_val"].pop()
         for label, saved in (
             ("typical sections as ss", typical),
+            ("uneven sweep columns", uneven),
             ("explicit points", {**request, "_explicit_points": []}),
             ("empty request", {}),
         ):

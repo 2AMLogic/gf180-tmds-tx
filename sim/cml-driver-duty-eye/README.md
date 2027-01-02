@@ -105,12 +105,14 @@ python3 sim/run_envelope.py verify cml-driver-duty-eye "$id"
 python3 sim/cml-driver-duty-eye/compare_realmux.py "$id"
 ```
 
-`compare_realmux.py` requires 270 Mbps at every requested duty. If any
-requested rate differs, it names both rates and exits 1 before printing
-either table. It checks each reported point, including its rate, against
-the request and exits 1 for missing, unexpected, duplicated or unmeasured
-points. With complete coverage it reports each duty slice's binding
-corner and margin.
+`compare_realmux.py` requires equal-length supply, rate and duty columns
+and 270 Mbps at every requested duty. If a combination repeats, the
+command names both rows, counting from one. If a rate differs, it names
+both rates. It exits 1 before printing either table on a request error.
+It checks each reported point, including its rate, against the request
+and exits 1 for missing, unexpected, duplicated or unmeasured points.
+With complete coverage it reports each duty slice's binding corner and
+margin.
 
 Each 50% control needs exactly one 270 Mbps realmux corner at the same
 process, temperature and supply. That corner must be measured and have a

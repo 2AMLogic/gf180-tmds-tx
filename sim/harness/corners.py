@@ -142,9 +142,7 @@ def resolve_corners(names: list[str] | tuple[str, ...] | None) -> list[Corner]:
 
 
 class RequestCornerError(ValueError):
-    """A ``klt sim`` request's ``corners.process`` cannot be read as harness
-    corners: an entry names none, or does not send its named corner's model
-    sections."""
+    """A ``klt sim`` request has invalid process entries or sweep columns."""
 
 
 def request_corners(processes: object) -> list[Corner]:
@@ -196,6 +194,44 @@ def request_corners(processes: object) -> list[Corner]:
             )
         sent.append(corner)
     return sent
+
+
+def request_param_rows(params: object, *names: str) -> list[tuple[float, ...]]:
+    """Read aligned ``corners.params`` rows in the caller's column order.
+
+    With no names, check every saved column. Individual values can repeat
+    across operating points. Check complete rows before expanding the grid
+    into a set, which would hide a duplicate (#2187). Rows count from one.
+    """
+    # testbench imports the default axes from this module.
+    from .testbench import is_finite_number
+
+    if not isinstance(params, dict) or not params:
+        raise RequestCornerError("corners.params must contain sweep columns")
+    names = names or tuple(params)
+    columns = []
+    for name in names:
+        column = params.get(name)
+        if not isinstance(column, list):
+            raise RequestCornerError(f"corners.params.{name} must be a list")
+        columns.append(column)
+    if len({len(column) for column in columns}) != 1:
+        sizes = ", ".join(f"{name}={len(params[name])}" for name in names)
+        raise RequestCornerError(f"corners.params columns have different lengths: {sizes}")
+    if not columns[0]:
+        raise RequestCornerError("corners.params contains no rows")
+
+    first: dict[tuple[float, ...], int] = {}
+    for index, row in enumerate(zip(*columns), start=1):
+        if not all(is_finite_number(value) for value in row):
+            raise RequestCornerError(f"corners.params row {index} must contain finite numbers")
+        if row in first:
+            values = ", ".join(f"{name}={value}" for name, value in zip(names, row))
+            raise RequestCornerError(
+                f"corners.params row {index} repeats row {first[row]} ({values})"
+            )
+        first[row] = index
+    return list(first)
 
 
 def supply_points(
