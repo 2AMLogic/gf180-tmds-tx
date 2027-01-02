@@ -63,13 +63,13 @@ from _harness_fixtures import (  # noqa: E402
     pasted_argv,
     per_rate_testbench,
     recorded_closure,
+    request_units,
     run_cli,
     transient_testbench,
 )
 from compare_records import Record, compare, parse_results  # noqa: E402
 from harness import batch as batch_mod  # noqa: E402
 from harness import cli as cli_mod  # noqa: E402
-from harness import corners as corners_mod  # noqa: E402
 from harness import evidence_store as evidence_store_mod  # noqa: E402
 from harness import klt_envelope as klt_envelope_mod  # noqa: E402
 from harness import report as report_mod  # noqa: E402
@@ -219,31 +219,29 @@ sys.exit(0 if status == "pass" else (3 if status == "fail" else 4))
 
 
 class SweptAxesTests(unittest.TestCase):
-    """Issue #910, verification step 1: for a rate bench, a per-rate bench,
-    a bench with no ``dut`` and a corner subset, the leg's request covers
-    the resolver's corner ids exactly once."""
+    """The emitted requests cover each resolved point exactly once (#910,
+    #2241), including the model sections behind each process name."""
 
     def setUp(self):
         self.tmp = make_temp_dir(self)
 
-    def groups(self, tb, points):
+    def check_cover(self, tb, points, expected_count) -> list[dict]:
         prepared = batch_mod._preflight(tb, points)
-        return batch_mod._analysis_groups(points, prepared.analyses)
-
-    def expanded_ids(self, group) -> list[str]:
-        """The corner ids ``klt sim`` expands one group's request to."""
-        axes = batch_mod.swept_axes(group)
-        return [
-            corners_mod.PvtPoint(corner=c, temp_c=t, vdd=v, rate_mbps=r).corner_id
-            for c, t, (v, r) in itertools.product(axes.corners, axes.temperatures_c, axes.pairs)
+        requests = [
+            request for *_, request in batch_mod._swept_requests(
+                tb, fake_pdk(), points, prepared, timeout_s=runner_mod.DEFAULT_TIMEOUT_S,
+                stage_model_inputs=False, max_concurrent_jobs=None,
+            )
         ]
-
-    def check_cover(self, tb, points, requests):
-        groups = self.groups(tb, points)
-        self.assertEqual(len(groups), requests)
-        expanded = [cid for _, group in groups for cid in self.expanded_ids(group)]
-        self.assertCountEqual(expanded, [p.corner_id for p in points])
-        self.assertEqual(len(expanded), len(set(expanded)))
+        self.assertEqual(len(requests), expected_count)
+        expanded = [
+            point
+            for request in requests
+            for point in request_units(request, rated=bool(tb.rates_mbps))
+        ]
+        self.assertCountEqual(expanded, points)
+        self.assertEqual(len(expanded), len({p.corner_id for p in expanded}))
+        return requests
 
     def test_a_rate_bench_is_one_request_over_the_whole_grid(self):
         tb = transient_testbench(self)
@@ -251,11 +249,14 @@ class SweptAxesTests(unittest.TestCase):
 
     def test_a_per_rate_bench_is_one_request_per_rate_window(self):
         tb = per_rate_testbench(self)
-        self.check_cover(tb, grid_of(tb), 2)
-        groups = self.groups(tb, grid_of(tb))
-        self.assertEqual([analysis for analysis, _ in groups], [("tran", "2e-12 5e-9"), ("tran", "2e-12 20e-9")])
+        requests = self.check_cover(tb, grid_of(tb), 2)
         self.assertEqual(
-            [sorted({p.rate_mbps for p in group}) for _, group in groups], [[742.5], [270.0]]
+            [request["analysis"] for request in requests],
+            [{"kind": "tran", "args": "2e-12 5e-9"}, {"kind": "tran", "args": "2e-12 20e-9"}],
+        )
+        self.assertEqual(
+            [set(request["corners"]["params"]["rate_val"]) for request in requests],
+            [{742.5}, {270.0}],
         )
 
     def test_rates_declaring_the_same_window_share_one_request(self):
@@ -268,12 +269,23 @@ class SweptAxesTests(unittest.TestCase):
     def test_a_bench_without_a_dut_and_without_a_rate_axis_is_one_request(self):
         tb = tb_mod.load(SIM_DIR / "esd-clamp-cv")
         self.assertIsNone(tb.dut)
-        self.check_cover(tb, grid_of(tb), 1)
-        body = batch_mod.compose_swept_body(tb, fake_pdk(), grid_of(tb))
+        points = grid_of(tb)
+        self.check_cover(tb, points, 1)
+        body = batch_mod.compose_swept_body(tb, fake_pdk(), points)
         self.assertNotIn("* provenance:", body)
         self.assertEqual(sum(line.startswith(".include ") for line in body.splitlines()), 2)
         self.assertNotIn(".param rate_val", body)
-        self.assertEqual({rate for _, rate in batch_mod.swept_axes(grid_of(tb)).pairs}, {None})
+        self.assertEqual({rate for _, rate in batch_mod.swept_axes(points).pairs}, {None})
+
+    def test_request_expansion_rejects_missing_and_unexpected_rates(self):
+        tb = dc_testbench(self)
+        [request] = self.check_cover(tb, grid_of(tb, corners=["tt"]), 1)
+        with self.assertRaisesRegex(AssertionError, r"swept\.body\.spice.*missing 'rate_val'"):
+            request_units(request)
+        params = request["corners"]["params"]
+        params["rate_val"] = [270.0] * len(params["vdd_val"])
+        with self.assertRaisesRegex(AssertionError, r"swept\.body\.spice.*unexpected 'rate_val'"):
+            request_units(request, rated=False)
 
     def test_a_corner_subset_that_is_a_product_is_covered_exactly_once(self):
         tb = transient_testbench(self)
