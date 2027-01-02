@@ -18,6 +18,10 @@ from flow import sta_tmds_serializer as sta  # noqa: E402
 from flow import synth_tmds_serializer as synth  # noqa: E402
 from flow.synth_tmds_encoder import cell_counts  # noqa: E402
 
+ARCHIVED_STA_ID = "20261225-140706-96055957"
+DIVIDER_CELL = f"{synth.enc.CELL_PREFIX}dffq_1"
+COMMENTED_DIVIDER = f"/* example\n  {DIVIDER_CELL} spare (\n    .Q(clk_half)\n  );\n*/\n"
+
 
 class RecordProvenance(unittest.TestCase):
     def test_full_and_short_sha_come_from_one_lookup(self) -> None:
@@ -51,6 +55,37 @@ class CommittedNetlist(unittest.TestCase):
         inst = sta.roles(synth.NETLIST_PATH.read_text())
         self.assertEqual(len(set(inst.values())), len(sta.ROLE_NETS))
 
+    def test_comments_and_single_line_cells_preserve_all_session_templates(self) -> None:
+        text = synth.NETLIST_PATH.read_text()
+        expected = sta.roles(text)
+        # Only the paths before link_design depend on the corner and checkout.
+        archive = synth.REPORTS_DIR / f"{ARCHIVED_STA_ID}.sta_{sta.enc.TIMING_CORNER}.tcl"
+        templates = {}
+        for block in archive.read_bytes().split(b"# ##### session ")[1:]:
+            key, script = block.split(b" #####\n", 1)
+            commands = script.split(b"link_design tmds_serializer\n", 1)[1]
+            templates[key.decode()] = commands.removesuffix(b"exit\n")
+
+        for variant, netlist in (
+            ("original", text),
+            ("commented divider", text.replace("endmodule", COMMENTED_DIVIDER + "endmodule")),
+            ("one line per cell", ";\n".join(" ".join(card.split()) for card in text.split(";"))),
+        ):
+            with self.subTest(variant=variant):
+                inst = sta.roles(netlist)
+                self.assertEqual(inst, expected)
+                actual = {
+                    key: (sta.build_sdc(kind, mhz, duty, inst) + sta.build_queries(kind, inst)).encode()
+                    for key, kind, mhz, duty in sta.sessions()
+                }
+                self.assertEqual(actual, templates)
+
+    def test_last_q_of_each_cell_and_last_driver_of_each_net_win(self) -> None:
+        text = synth.NETLIST_PATH.read_text()
+        extra = f"  {DIVIDER_CELL} later (\n    .Q(pix_d), .Q( clk_half ) // .Q(fake)\n  );\n"
+        inst = sta.roles(text.replace("endmodule", extra + "endmodule"))
+        self.assertEqual(inst, {**sta.roles(text), "div": "later"})
+
     def test_a_netlist_without_the_divider_is_refused(self) -> None:
         with self.assertRaises(sta.StaError):
             sta.roles("module tmds_serializer;\nendmodule\n")
@@ -75,7 +110,7 @@ class SharedInputRaceTest(DriverHarness):
     def test_netlist_replaced_between_sessions(self):
         logs = {}
         for corner in sta.CORNERS:
-            path = self.archive / f"20261225-140706-96055957.sta_{corner}.log"
+            path = self.archive / f"{ARCHIVED_STA_ID}.sta_{corner}.log"
             for block in path.read_text().split("##### session ")[1:]:
                 key, log = block.split(" #####\n", 1)
                 logs[f"{corner}_{key}"] = log
@@ -109,14 +144,14 @@ class SharedInputRaceTest(DriverHarness):
     def test_flip_flops_are_checked_on_the_copied_revision(self):
         # The shared netlist has all the flops, but the revision we copied lacks them.
         copy = self.root / "without_flops.v"
-        copy.write_text("module tmds_serializer;\nendmodule\n")
+        copy.write_text(f"module tmds_serializer;\n{COMMENTED_DIVIDER}endmodule\n")
         with (
             mock.patch.object(sta.pnr, "copy_inputs", return_value=(copy,)),
             mock.patch.object(sta.pnr, "run_openroad") as launch,
         ):
             code, err = self.run_driver(sta)
         self.assertEqual(code, 1)
-        self.assertIn("no flip-flop drives", err)
+        self.assertEqual(err, f"ERROR: no flip-flop drives {sorted(sta.ROLE_NETS.values())} in the netlist\n")
         launch.assert_not_called()
 
     def test_failed_copy_stops_before_timing(self):

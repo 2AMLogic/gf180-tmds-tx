@@ -53,6 +53,7 @@ from flow import serializer_rate_feasibility as floor  # noqa: E402
 from flow import sta_tmds_encoder as encsta  # noqa: E402
 from flow import synth_tmds_encoder as enc  # noqa: E402
 from flow import synth_tmds_serializer as synth  # noqa: E402
+from flow.verilog import iter_named_instances  # noqa: E402
 from sim.harness.pdk import PdkConfigError, PdkNotFound, find_pdk  # noqa: E402
 
 CORNERS = encsta.CORNERS
@@ -71,9 +72,6 @@ TMDS_LAUNCH_MAX_NS = floor.SEQUENTIAL_CLK_TO_Q_NS
 #: Instance roles, each found by the net on its Q pin.
 ROLE_NETS = {"div": "clk_half", "sh0": "sh[0]", "ser_q0": "ser[0]", "ser_q1": "ser[1]", "pix_d": "pix_d"}
 
-_INSTANCE_RE = re.compile(r"^  \S+ (\S+) \(\n(.*?)\n  \);", re.MULTILINE | re.DOTALL)
-_PIN_RE = re.compile(r"\.(\w+)\((.*?)\)")
-
 
 class StaError(RuntimeError):
     pass
@@ -82,14 +80,13 @@ class StaError(RuntimeError):
 def roles(netlist_text: str) -> dict[str, str]:
     """``{role: instance name}`` for the flip-flops the constraints name."""
     by_q: dict[str, str] = {}
-    for instance in _INSTANCE_RE.finditer(netlist_text):
-        name, body = instance.groups()
+    for _, name, pins in iter_named_instances(netlist_text):
         q_net = None
-        for pin in _PIN_RE.finditer(body):
-            if pin[1] == "Q":
-                q_net = pin[2]
+        for pin in pins:
+            if pin["name"] == "Q":
+                q_net = pin["net"]
         if q_net is not None:
-            by_q[q_net.strip()] = name
+            by_q[q_net] = name
     missing = sorted(net for net in ROLE_NETS.values() if net not in by_q)
     if missing:
         raise StaError(f"no flip-flop drives {missing} in the netlist")
