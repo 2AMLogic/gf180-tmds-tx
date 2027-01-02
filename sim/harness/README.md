@@ -234,6 +234,12 @@ minting a record:
   `klt_envelope.envelope_measurements`. Even if the grid passes, any change
   in formula, limit, row tag or order fails verification. Submission options
   may differ.
+  Once the request matches, `klt_envelope.summaries_mismatch` holds the
+  report's summaries to the same list by name, `limits` and `spec_row`
+  (#2194). Each graded check needs exactly one summary, in any order, and a
+  summary of anything else may carry neither field. `verify` prints every
+  summary of a graded name under the row the report tags it with, so a
+  repeated or retagged one is shown and then refused.
   For the eye mask, pass both record IDs together to check UI spread across
   rates, or omit the IDs to check the cited pair.
 

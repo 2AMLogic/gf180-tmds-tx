@@ -321,7 +321,8 @@ def envelope_measurements(
     One list for both ends of an envelope (issue #2065). :func:`build_request`
     writes it into the request, and ``sim/run_envelope.py verify`` derives it
     again from the bench to hold a saved request to it
-    (:func:`measurements_mismatch`) and to pick the graded rows it prints.
+    (:func:`measurements_mismatch`), then the report's summaries
+    (:func:`summaries_mismatch`), and to pick the graded rows it prints.
 
     It comes from the builders' one step (``request_measurements``, issue
     #1960), which refuses an ``expr`` entry ``klt sim`` would not accept --
@@ -371,6 +372,56 @@ def measurements_mismatch(saved: object, definitions: list[dict]) -> str | None:
         ]
         return f"measurement {name!r} differs in {', '.join(keys)}"
     return f"{len(saved)} measurements where the bench has {len(definitions)}"
+
+
+#: What a request's measurement and the report summary of it have in common:
+#: the name, the bounds it is graded by and the spec row it grades.
+GRADED_FIELDS = ("name", "limits", "spec_row")
+
+
+def _graded_entries(entries: object, names: frozenset[str] = frozenset()) -> list[dict]:
+    """The ``entries`` that claim a grade -- those with ``limits`` or a
+    ``spec_row``, and every one named in ``names`` -- each cut down to its
+    :data:`GRADED_FIELDS`, in name order. Entries of one name keep the order
+    they came in. ``null`` is how a report writes a field it does not have
+    (``"limits": null``), so a null field is an absent one."""
+    kept = []
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        fields = {key: entry[key] for key in GRADED_FIELDS if entry.get(key) is not None}
+        name = fields.get("name")
+        if "limits" in fields or "spec_row" in fields or (isinstance(name, str) and name in names):
+            kept.append(fields)
+    return sorted(kept, key=lambda fields: str(fields.get("name")))
+
+
+def summaries_mismatch(summaries: object, definitions: list[dict]) -> str | None:
+    """Where a report's measurement summaries first differ from the graded
+    entries of ``definitions`` -- a request's ``measurements``, the bench's
+    own (:func:`envelope_measurements`) or a saved list already held to
+    them -- or ``None`` when every graded check is summarised once, under
+    its own limits and row.
+
+    ``klt signoff`` derives an envelope's row coverage from the ``spec_row``
+    of each limited summary, and ``verify`` prints each summary's worst case
+    beside the row the report gives it. Neither reads the request, so a
+    report whose rise-time summary carries the jitter row passed every other
+    check with a 0.197 UI reading shown against the 0.15 UI row (issue
+    #2194). The comparison is :func:`measurements_mismatch` over both sides'
+    :func:`_graded_entries`: name, ``limits`` and ``spec_row``, with a
+    boolean never a number.
+
+    Order is not compared; names are, and so is how often each occurs. Every
+    summary of a graded name is kept, so a second one is a difference
+    whichever tag it carries, and so is any other summary with ``limits`` or
+    a ``spec_row``: it would claim a grade the bench does not define. A
+    summary of an ungraded measurement with neither is not read. This holds
+    the summaries only, not the corner readings under them.
+    """
+    expected = _graded_entries(definitions)
+    found = _graded_entries(summaries, frozenset(fields["name"] for fields in expected))
+    return measurements_mismatch(found, expected)
 
 
 def build_request(
