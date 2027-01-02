@@ -141,7 +141,11 @@ SCRIPTS_DIR = REPO_ROOT / "layout" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from _dut_translator_cli import parse_subckt_card  # noqa: E402
+from _dut_translator_cli import (  # noqa: E402
+    TranslationError,
+    fold_continuations,
+    parse_subckt_card,
+)
 from pad_ring_wrapper import CORE_SUBCKT as DUT_SUBCKT, wrapper_cards  # noqa: E402
 
 PEX_DIR = SIM_DIR / "pex"
@@ -203,8 +207,12 @@ NODE_REWRITES = (("xvhi.tail", "xvhi.xcore.tail"),)
 
 
 def _dut_pins(dut_text: str) -> list[str]:
-    """Parse the DUT's ``.SUBCKT <name> <pins...>`` header pin list."""
-    for line in dut_text.splitlines():
+    """Read the first matching ``.SUBCKT`` pin list, including continuation lines."""
+    try:
+        cards = fold_continuations(dut_text)
+    except TranslationError as exc:
+        raise SystemExit(f"{DUT_FILE.name}: {exc}") from None
+    for line, _ in cards:
         card = parse_subckt_card(line.strip())
         if card is None:
             continue
