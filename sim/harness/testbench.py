@@ -323,7 +323,7 @@ class Testbench:
     rates_mbps: tuple[float, ...] = ()
     transient: dict[str, object] = field(default_factory=dict)
     #: The netlist fragment as ``load`` read it -- the very text
-    #: ``validate_netlist`` checked, kept so a caller that goes on to render
+    #: ``read_checked_netlist`` checked, kept so a caller that goes on to render
     #: the fragment uses what was validated instead of reading the file
     #: again (issue #689). Empty on a ``Testbench`` that did not come from
     #: ``load``.
@@ -987,7 +987,7 @@ def load(
             raise ValueError(f"{manifest_path}: swept parameter {name!r} needs a default in params")
         tb.envelope_sweeps[name] = _sweep(values, name, manifest_path)
     validate_checks(tb)
-    tb.netlist_text = validate_netlist(tb)
+    tb.netlist_text = read_checked_netlist(tb.netlist, dut=False)
     validate_dut(tb)
     validate_transient(tb)
     validate_solver_method(tb)
@@ -1265,21 +1265,6 @@ def validate_dut(tb: Testbench) -> str | None:
         return None
     digest, _ = _checked_netlist(tb.dut, dut=True)
     return digest
-
-
-def validate_netlist(tb: Testbench) -> str:
-    """Reject fragments that try to own what the harness owns.
-
-    Catching this here is much friendlier than debugging a duplicated
-    ``.end`` or a hardcoded ``.temp 27`` that silently pins every corner to
-    room temperature.
-
-    Returns the fragment text that was checked: a caller that renders the
-    fragment afterwards uses this text rather than reading the file again,
-    so an edit landing between the two reads cannot hand the renderer a
-    directive this check never saw (issue #689).
-    """
-    return read_checked_netlist(tb.netlist, dut=False)
 
 
 def validate_transient(tb: Testbench) -> None:
