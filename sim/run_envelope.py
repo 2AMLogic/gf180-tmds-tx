@@ -32,7 +32,7 @@ verdict, the full mandated grid exactly once, and the harness's grid-level
 checks ``klt sim`` cannot grade) and prints the per-row worst case with its
 binding corner. The report's ``environment.netlist_closure`` must record
 the current digests of the DUT and fragment the bench selects
-(``harness.klt_envelope.include_problems``, issue #2100). The saved request's
+(``harness.batch.include_problems``, issue #2100). The saved request's
 ``measurements`` must match the bench's current formulas, limits and row
 tags in order (``harness.klt_envelope.measurements_mismatch``, issue #2065).
 An envelope that fails ``verify`` is not cited. Without an
@@ -64,6 +64,7 @@ from harness.batch import (  # noqa: E402
     engine_version_from_report,
     fleet_receipts,
     format_engine_version,
+    include_problems,
     printed_sim_command,
 )
 from harness.report import RecordExists, _create_exclusive, allocate_record_id  # noqa: E402
@@ -339,7 +340,7 @@ def cmd_verify(slug: str, record_ids: list[str]) -> int:
     for path in paths:
         rate, report, issues = _read_report(tb, path, spec_rows)
         reports.append((rate, report))
-        problems.extend(klt_envelope.include_problems(path.stem, report, includes))
+        problems.extend(include_problems(path.stem, report, includes))
         request_problems.extend(issues)
     problems.extend(klt_envelope.grid_problems(reports, tb) or request_problems)
     for problem in problems[:MAX_PRINTED_PROBLEMS]:

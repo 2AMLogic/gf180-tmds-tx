@@ -230,7 +230,7 @@ minting a record:
   rates, or omit the IDs to check the cited pair.
 
   `verify` also requires proof that the run read the bench's own inputs
-  (`include_problems`, #2100). The body names its DUT and fragment by path,
+  (`batch.include_problems`, #2100). The body names its DUT and fragment by path,
   so its digest does not change when one of them does. The report's
   `environment.netlist_closure` records the digest of each file the run
   captured. Each file `Testbench.direct_includes` returns — the pairs the
@@ -292,7 +292,11 @@ to the `build_mc_request` layout, and `run_swept` builds the record from
 the returned corners. This replaced the earlier one-request-per-point form
 once an extracted-DUT leg had recorded through it (`tmds-final-mux-eye`
 record `20261227-222348-5b5d448`).
-`sim/README.md`'s batch backend section documents its contract.
+For each completed reply, `batch.swept_results` checks the reported inputs
+with `batch.include_problems` before constructing points (#2163). All rate
+windows share one `Testbench.direct_includes` capture, which reuses the DUT
+digest from the body's provenance comment. See the [batch backend
+contract](../README.md#batch-backend---backend-batch) for legacy replies.
 
 ## Staging the client's model inputs (`--stage-models`)
 
@@ -536,7 +540,9 @@ to the fragment text the loader validated, and both runners refuse a fragment
 that changed during the run the same way, naming the file and exiting 3
 (issue #1940). That comparison is of decoded text: an edit to line endings
 alone, or one restored before the capture, passes it. A `--no-write` run and a
-`--dry-run` preview publish nothing and make neither check.
+`--dry-run` preview publish nothing and skip these publication checks.
+A batch `--no-write` run still checks the input digests in each reply, so
+it can detect an edit restored before the grid finished.
 
 `subset_reason` (optional) pre-declares why this experiment's grid is a
 deliberate subset of the mandated matrix — for a testbench that sweeps an

@@ -88,7 +88,7 @@ from .runner import (
     _prepare_options,
     _rate_note,
 )
-from .testbench import Testbench, is_finite_number
+from .testbench import DUT_ROLE, DirectInclude, Testbench, is_finite_number
 
 KLT = os.environ.get("KLT_BIN", "klt")
 #: Seconds `klt sim` waits for fleet capacity per submit (host rule: every
@@ -1003,6 +1003,89 @@ def _submit_swept(request_path: Path, out_dir: Path, klt: str) -> _SweptSubmissi
     )
 
 
+#: The ``scope`` of an ``environment.netlist_closure`` entry (klayout-tools
+#: ``docs/cli/sim.md``): a file of the checkout is placed by its path from
+#: the root, any other file carries no path and is known by its digest.
+CLOSURE_REPO = "repo"
+CLOSURE_EXTERNAL = "external"
+
+
+def include_problems(
+    record_id: str, report: dict, includes: Iterable[DirectInclude]
+) -> list[str]:
+    """Where ``report`` fails to show that its run read the bench's own
+    inputs: one line per defect, each naming ``record_id`` and the input,
+    and none for a report whose run read every one of ``includes``.
+
+    ``Testbench.direct_includes`` captures the expected files and digests
+    before a batch leg or when verifying a saved envelope. The body names
+    these files by path, so a temporary edit can leave its digest unchanged.
+    ``klt sim`` records the digests of the files it captured for the run in
+    ``environment.netlist_closure``, one ``{path, scope, sha256}`` entry per
+    file (issues #2100, #2163).
+
+    Each input must therefore be recorded as the bytes the bench holds:
+
+    - a file of the checkout by exactly one entry naming its path, with
+      scope ``repo`` and the bench file's digest. A second entry for the
+      path is a problem whatever it says, since two entries cannot both
+      describe the one file the run opened;
+    - a file outside the checkout, which a report gives no path, by an
+      ``external`` entry carrying its digest.
+
+    Entry order is not compared and other entries are not problems: the
+    closure starts with the body and lists whatever the DUT includes in
+    turn. A report with no closure list proves nothing about either input.
+    Envelope verification always requires the list.
+
+    Nothing is opened here. A path in the report is compared, never read.
+    """
+    environment = report.get("environment")
+    closure = environment.get("netlist_closure") if isinstance(environment, dict) else None
+    entries = [e for e in closure if isinstance(e, dict)] if isinstance(closure, list) else None
+    problems = []
+    for include in includes:
+        path = include.repo_path
+        subject = f"{record_id}: {include.role} {path or include.path}"
+        if entries is None:
+            problems.append(
+                f"{subject}: the report has no environment.netlist_closure list,"
+                f" so nothing shows its run read sha256 {include.sha256}"
+            )
+        elif path is None:
+            if not any(
+                entry.get("path", "") is None  # present and null, as klt sim writes it
+                and entry.get("scope") == CLOSURE_EXTERNAL
+                and entry.get("sha256") == include.sha256
+                for entry in entries
+            ):
+                problems.append(
+                    f"{subject}: no {CLOSURE_EXTERNAL!r} environment.netlist_closure entry"
+                    f" has sha256 {include.sha256}, the digest of this file outside the"
+                    " checkout"
+                )
+        else:
+            named = [entry for entry in entries if entry.get("path") == path]
+            if len(named) != 1:
+                problems.append(
+                    f"{subject}: {len(named)} environment.netlist_closure entries name"
+                    " this path, expected exactly 1"
+                )
+                continue
+            scope, found = named[0].get("scope"), named[0].get("sha256")
+            if scope != CLOSURE_REPO:
+                problems.append(
+                    f"{subject}: environment.netlist_closure records scope {scope!r},"
+                    f" not {CLOSURE_REPO!r}"
+                )
+            if found != include.sha256:
+                problems.append(
+                    f"{subject}: environment.netlist_closure records sha256 {found!r},"
+                    f" but the bench's file is sha256 {include.sha256}"
+                )
+    return problems
+
+
 def checked_corners(
     corners: object,
     *,
@@ -1091,7 +1174,13 @@ def _agreed(values: Iterable[bool | None]) -> bool | None:
     return known.pop() if len(known) == 1 else None
 
 
-def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[PointResult]:
+def swept_results(
+    report: dict,
+    tb: Testbench,
+    *,
+    includes: tuple[DirectInclude, ...] = (),
+    stem: str = SWEPT_STEM,
+) -> list[PointResult]:
     """``report``'s corner entries as harness results, in report order.
 
     One result per entry: ``results[i]`` is read from
@@ -1127,10 +1216,25 @@ def swept_results(report: dict, tb: Testbench, *, dut_sha256: str = "") -> list[
     staging state, so a job is the same job to both, and a ``fleet[]``
     receipt for a job the report does not name counts for nothing.
 
-    ``dut_sha256`` is the digest of the DUT the submitted body cites; every
-    result carries it, whatever its status. A report cannot say which bytes
-    its body cited, so a caller without that digest leaves it empty.
+    A leg supplies its direct ``includes`` for every request. Check the
+    reported files before constructing any point. Older replies with neither
+    closure field remain readable, though they cannot prove which bytes ran.
+    Every result carries the prepared DUT digest regardless of status.
+    Standalone reads without ``includes`` open no files and leave it empty.
     """
+    environment = report.get("environment") or {}
+    if not isinstance(environment, dict):
+        raise BatchError(f"{stem}: expected a report environment object")
+    if "netlist_closure_error" in environment:
+        raise BatchError(
+            f"{stem}: environment.netlist_closure_error: {environment['netlist_closure_error']!r}"
+        )
+    if includes and "netlist_closure" in environment:
+        problems = include_problems(stem, report, includes)
+        if problems:
+            raise BatchError("; ".join(problems))
+    dut_sha256 = next((item.sha256 for item in includes if item.role == DUT_ROLE), "")
+
     job_ids = job_ids_from_report(report)
     all_jobs = ", ".join(job_ids)  # for a corner no path attributes
     # Every job the receipt names, unknown until its own receipt says more.
@@ -1333,6 +1437,7 @@ def run_swept(
     prepared = _preflight(tb, points)
     options = _prepare_options(tb)
     dut = _prepare_dut(tb)
+    includes = tb.direct_includes(dut_sha256=dut.sha256)
     if pdk_version is None:
         pdk_version = pdk.version
     completed: list[_CompletedRequest] = []
@@ -1356,7 +1461,7 @@ def run_swept(
         if report is not None:
             unrun = submission.unrun
             if not unrun:
-                group_results = swept_results(report, tb, dut_sha256=dut.sha256)
+                group_results = swept_results(report, tb, includes=includes, stem=stem)
                 _write_swept_logs((r.log for r in group_results), submission.attempts, report, log_dir)
                 completed.append((group, group_results))
                 continue

@@ -57,6 +57,7 @@ from _harness_fixtures import (  # noqa: E402
     metadata_pdk,
     pasted_argv,
     per_rate_testbench,
+    recorded_closure,
     run_cli,
     transient_testbench,
 )
@@ -198,6 +199,9 @@ else:
     with open(os.path.join(out_dir, "batch-complete.json"), "w") as fh:
         json.dump({"schema_version": 1, "corners": [e["corner_id"] for e in entries]}, fh)
 report = {"status": status, "corners": entries, "environment": {"engine_version": "46", "remote": remote}}
+if mode == "lost-unmapped":
+    # Even a closure error must leave the lost-shard diagnosis and logs intact.
+    report["environment"]["netlist_closure_error"] = "incomplete run"
 print(json.dumps(report))
 sys.exit(0 if status == "pass" else (3 if status == "fail" else 4))
 '''
@@ -704,6 +708,13 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertTrue(all(r.engine_version == "47" and r.seconds == 72.6 for r in results))
         self.assertEqual(batch_mod.assemble(points, results), results)
 
+    def test_standalone_replay_does_not_read_or_stamp_the_live_bench(self):
+        tb, _, report = self.fleet_report(["a", "b", "c"])
+        report["environment"]["netlist_closure"] = recorded_closure(tb.dut, tb.netlist)
+        with mock.patch.object(Path, "open", side_effect=AssertionError("opened a file")):
+            results = batch_mod.swept_results(report, tb)
+        self.assertEqual({r.dut_sha256 for r in results}, {""})
+
     def test_a_job_named_above_the_output_directory_claims_no_corner(self):
         """Three workers of eight corners each, and the run's output sits
         under a directory named like one of them. Each corner keeps the job
@@ -1137,6 +1148,15 @@ class SweptLegTests(StubKlt, unittest.TestCase):
         self.assertIs(request["options"]["stage_model_inputs"], True)
         self.assertIn(".param rate_val=742.5", (self.tmp / "work" / "swept.body.spice").read_text())
 
+    def test_both_requests_share_one_read_of_each_input_even_for_legacy_replies(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        points = grid_of(tb, corners=["tt"], temperatures_c=[27.0])
+        with counted_byte_reads(tb.dut) as dut, counted_byte_reads(tb.netlist) as fragment:
+            results = self.run_leg(tb=tb, points=points)
+        self.assertEqual((self.submits("swept-1"), self.submits("swept-2")), (1, 1))
+        self.assertEqual((len(dut), len(fragment)), (1, 1))
+        self.assertEqual({r.dut_sha256 for r in results}, {tb.dut_sha256})
+
     def test_jobs_bound_the_shard_jobs_in_flight(self):
         self.run_leg(jobs=5)
         request = json.loads((self.tmp / "work" / "swept.request.json").read_text())
@@ -1372,6 +1392,101 @@ class SweptCliTests(StubKlt, unittest.TestCase):
         self.assertEqual(run["out"].count("ok   "), 6)
         request = json.loads(next(self.tmp.glob("**/swept-1.request.json")).read_text())
         self.assertEqual(request["batch"]["max_concurrent_jobs"], batch_mod.MAX_IN_FLIGHT)
+
+    def _replay(self, tb, replies, *args):
+        processes = [
+            (subprocess.CompletedProcess(["klt", "sim"], 0, json.dumps(report), ""), "")
+            for report in replies
+        ]
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=processes):
+            return self.cli(*args, tb=tb)
+
+    def _assert_input_refused(self, run, problem):
+        self.assertEqual(run["code"], cli_mod.EXIT_SIM_ERROR, run["err"])
+        self.assertIn(problem, run["err"])
+        self.assertNotIn("ok   ", run["out"])
+        self.assertNotIn("summary (", run["out"])
+        self.assertFalse(run["stored"])
+        self.assertFalse(run["snapshotted"])
+        self.assertIsNone(run["record"])
+
+    def test_schematic_eye_reply_cannot_stand_in_for_the_extracted_assembly(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye")
+        archive = tb.experiment_dir / "envelopes" / "20261221-172854-912c5fd.json"
+        reply = json.loads(archive.read_text())
+        assembly = "layout/sim/gf180_tmds_pad_ring_assembly_dut.spice"
+        grid = ("--stage-models", "--corners", "mos", "--temps", "-40", "27", "125")
+        for args in ((), ("--no-write",)):
+            with self.subTest(args=args):
+                run = self._replay(tb, [reply], *grid, *args, "--dut", assembly)
+                self._assert_input_refused(run, f"DUT {assembly}")
+                control = self._replay(tb, [reply], *grid, *args)
+                self.assertEqual(control["code"], cli_mod.EXIT_OK, control["err"])
+                self.assertIn("summary (90/90 points ok", control["out"])
+                self.assertEqual(control["stored"], not args)
+
+    def test_a_restored_edit_to_an_external_fragment_stops_a_leg_without_a_dut(self):
+        tb = dc_testbench(self)
+        original = tb.netlist.read_bytes()
+        launch = batch_mod._exec_klt
+
+        def submit(*args, **kwargs):
+            try:
+                tb.netlist.write_bytes(original + b"\nCextra out 0 2p\n")
+                proc, transcript = launch(*args, **kwargs)
+                report = json.loads(proc.stdout)
+                report["environment"]["netlist_closure"] = recorded_closure(tb.netlist)
+                proc.stdout = json.dumps(report)
+                return proc, transcript
+            finally:
+                tb.netlist.write_bytes(original)
+
+        with mock.patch.object(batch_mod, "_exec_klt", side_effect=submit):
+            run = self.cli("--subset-reason", self.REASON, tb=tb)
+        self.assertEqual(tb.netlist.read_bytes(), original)
+        self._assert_input_refused(run, f"testbench {tb.netlist}")
+
+    def test_only_the_second_eye_mask_reply_has_bad_inputs(self):
+        tb = tb_mod.load(SIM_DIR / "cml-driver-eye-mask")
+        archives = tb.experiment_dir / "envelopes"
+        first, second = [
+            json.loads((archives / f"{record_id}.json").read_text())
+            for record_id in ("20261221-165706-62f5951", "20261221-165707-62f5951")
+        ]
+        # Keep the tt, 27 C rows for each rate, with the captured files intact.
+        for report in (first, second):
+            report["corners"] = [
+                row for row in report["corners"]
+                if row["process"] == "tt" and row["temperature_c"] == 27
+            ]
+
+        env = dict(second["environment"])
+        body, dut, fragment = env.pop("netlist_closure")
+        error = {"netlist_closure_error": "include not found"}
+        faults = [
+            ({"netlist_closure": None}, "netlist_closure"),
+            ({"netlist_closure": {}}, "netlist_closure"),
+            (error, "netlist_closure_error"),
+            ({**second["environment"], **error}, "netlist_closure_error"),
+        ]
+        for entry, other in ((dut, fragment), (fragment, dut)):
+            for bad in (
+                [], [entry, entry], [{**entry, "scope": "external"}], [{**entry, "sha256": "0" * 64}],
+            ):
+                faults.append(({"netlist_closure": [body, other, *bad]}, entry["path"]))
+        for args in (("--subset-reason", self.REASON), ("--no-write",)):
+            control = self._replay(tb, [first, second], *args)
+            self.assertEqual(control["code"], cli_mod.EXIT_OK, control["err"])
+            for fields, problem in faults:
+                altered = {**second, "environment": {**env, **fields}}
+                with (
+                    self.subTest(args=args, fields=fields),
+                    mock.patch.object(batch_mod, "PointResult", wraps=batch_mod.PointResult) as point,
+                ):
+                    run = self._replay(tb, [first, altered], *args)
+                    self._assert_input_refused(run, problem)
+                    self.assertIn("swept-2", run["err"])
+                    self.assertEqual(point.call_count, len(first["corners"]))
 
     def test_crossed_replies_stop_the_leg_before_progress_or_publication(self):
         # Together the two reports still cover every point exactly once.

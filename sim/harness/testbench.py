@@ -366,23 +366,19 @@ class Testbench:
     def dut_sha256(self) -> str:
         return "" if self.dut is None else _file_sha256(self.dut)
 
-    def direct_includes(self) -> tuple[DirectInclude, ...]:
-        """The files a netlist generated for this bench ``.include``s
-        directly, in include order: the DUT, when there is one, then the
-        fragment. Each comes with the digest of one read of its bytes, made
-        by this call.
+    def direct_includes(self, *, dut_sha256: str | None = None) -> tuple[DirectInclude, ...]:
+        """The DUT, when present, and the fragment in include order.
 
-        The one definition of those files (issue #2100). The envelope writer
-        renders its body's provenance lines and ``.include``s from these
-        pairs (``klt_envelope.compose_body``), and ``sim/run_envelope.py
-        verify`` holds the include closure each ``klt sim`` report recorded
-        to them (``klt_envelope.include_problems``). The files whose digests
-        a body cites are therefore the files a report must show its run
-        read, and a file added to one side cannot be left out of the other.
+        Each digest comes from one read. A batch leg supplies the DUT
+        digest it already prepared for the body's provenance comment.
+        The envelope writer renders these pairs and both report readers
+        check them with ``batch.include_problems`` (issues #2100, #2163).
         """
         includes = []
         if self.dut is not None:
-            includes.append(DirectInclude(DUT_ROLE, self.dut, self.dut_sha256))
+            if dut_sha256 is None:
+                dut_sha256 = self.dut_sha256
+            includes.append(DirectInclude(DUT_ROLE, self.dut, dut_sha256))
         includes.append(DirectInclude(FRAGMENT_ROLE, self.netlist, self.netlist_sha256))
         return tuple(includes)
 

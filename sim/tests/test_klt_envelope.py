@@ -73,6 +73,7 @@ from harness import klt_envelope as klt  # noqa: E402
 from harness import pdk as pdk_mod  # noqa: E402
 from harness import request_inputs  # noqa: E402
 from harness import testbench as tb_mod  # noqa: E402
+from harness.batch import include_problems  # noqa: E402
 from harness.corners import CORNERS, resolve_corners, resolve_grid  # noqa: E402
 from harness.report import evaluate_results  # noqa: E402
 from harness.testbench import load as load_tb, validate_transient  # noqa: E402
@@ -1496,7 +1497,7 @@ def _closure_faults(include, other):
 
 
 class IncludeClosureTests(unittest.TestCase):
-    """``klt.include_problems`` (issue #2100): a report shows that its run
+    """``include_problems`` (issue #2100): a report shows that its run
     read the bench's DUT and fragment only when the include closure it
     recorded holds each of them once, by path, with scope ``repo`` and the
     digest of the bench's file. Every archived report is a fixture; each is
@@ -1520,7 +1521,7 @@ class IncludeClosureTests(unittest.TestCase):
 
     @staticmethod
     def problems(record_id, closure, includes):
-        return klt.include_problems(
+        return include_problems(
             record_id, {"environment": {"netlist_closure": closure}}, includes
         )
 
@@ -1626,7 +1627,7 @@ class IncludeClosureTests(unittest.TestCase):
              {"environment": {"netlist_closure_error": "include not found: x.spice"}}),
         ):
             with self.subTest(report=label):
-                self.assertEqual(klt.include_problems(record_id, report, includes), expected)
+                self.assertEqual(include_problems(record_id, report, includes), expected)
         with self.subTest(report="empty closure"):
             self.assertEqual(
                 self.problems(record_id, [], includes),
@@ -3826,7 +3827,7 @@ class CitedEnvelopeTests(unittest.TestCase):
 
             with self.subTest(bench=slug, citation=citation["file"], check="bench inputs"):
                 includes = load_tb(SIM_DIR / slug).direct_includes()
-                self.assertEqual(klt.include_problems(report_path.stem, report, includes), [])
+                self.assertEqual(include_problems(report_path.stem, report, includes), [])
 
             with self.subTest(bench=slug, citation=citation["file"], check="body pin"):
                 body_path = report_path.with_suffix(".body.spice")
